@@ -5,6 +5,7 @@ import {
   createJsonCodec,
   usePersistentValue,
 } from "../lib/persistent-value";
+import { useSessionQuery } from "../lib/query-cache";
 import {
   dailyCheckIn,
   fetchDailyChallenge,
@@ -189,17 +190,48 @@ export function LeetCodePage({
     updatePref("skip", next);
   const [debouncedSearch, setDebouncedSearch] = useState(prefs.search);
   const { category, difficulty, status, sortKey, skip, search } = prefs;
-  const [pageData, setPageData] = useState<LeetCodeProblemPage | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [retryTick, setRetryTick] = useState(0);
-  const [daily, setDaily] = useState<LeetCodeDailyChallenge | null>(null);
   const [checkinBusy, setCheckinBusy] = useState(false);
   const [checkinMessage, setCheckinMessage] = useState<string | null>(null);
   const [jumpValue, setJumpValue] = useState("");
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const connected = leetcodeAccount.connected;
+  const accountScope = connected
+    ? leetcodeAccount.userSlug ?? leetcodeAccount.username ?? "connected"
+    : "anonymous";
+  const problemQuery = useSessionQuery<LeetCodeProblemPage>(
+    `leetcode:${accountScope}:problems:${JSON.stringify({
+      category,
+      difficulty,
+      skip,
+      sortKey,
+      search: debouncedSearch,
+      status,
+    })}`,
+    () => {
+      const sort = SORT_OPTIONS.find((item) => item.key === sortKey);
+      return fetchLeetCodeProblems({
+        skip,
+        limit: PAGE_SIZE,
+        categorySlug: category,
+        searchKeyword: debouncedSearch || undefined,
+        difficulty: difficulty || undefined,
+        status: status || undefined,
+        sortField: sort?.sortField ?? "FRONTEND_ID",
+        sortOrder: sort?.sortOrder ?? "ASCENDING",
+      });
+    },
+    { staleTimeMs: 60_000 },
+  );
+  const pageData = problemQuery.data;
+  const loading = problemQuery.loading;
+  const error = problemQuery.error;
+  const dailyQuery = useSessionQuery<LeetCodeDailyChallenge | null>(
+    `leetcode:${accountScope}:daily`,
+    () => fetchDailyChallenge(),
+    { staleTimeMs: 10 * 60_000 },
+  );
+  const daily = dailyQuery.data;
   const overview = leetcodeSync.overview;
   const hotBySlug = useMemo(
     () => new Map(hot200Problems.map((problem) => [problem.slug, problem])),
@@ -217,58 +249,10 @@ export function LeetCodePage({
   }, [debouncedSearch, search]);
 
   useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    const sort = SORT_OPTIONS.find((item) => item.key === sortKey);
-    void fetchLeetCodeProblems({
-      skip,
-      limit: PAGE_SIZE,
-      categorySlug: category,
-      searchKeyword: debouncedSearch || undefined,
-      difficulty: difficulty || undefined,
-      status: status || undefined,
-      sortField: sort?.sortField ?? "FRONTEND_ID",
-      sortOrder: sort?.sortOrder ?? "ASCENDING",
-    })
-      .then((payload) => {
-        if (cancelled) return;
-        setPageData(payload);
-        if (payload.total > 0 && skip >= payload.total && skip > 0) {
-          setSkip(0);
-        }
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) setError(describeError(reason));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    category,
-    connected,
-    debouncedSearch,
-    difficulty,
-    retryTick,
-    skip,
-    sortKey,
-    status,
-  ]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void fetchDailyChallenge()
-      .then((payload) => {
-        if (!cancelled) setDaily(payload);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [connected]);
+    if (pageData && pageData.total > 0 && skip >= pageData.total && skip > 0) {
+      setSkip(0);
+    }
+  }, [pageData, setSkip, skip]);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: 0 });
@@ -541,7 +525,7 @@ export function LeetCodePage({
                 加载失败
                 <button
                   type="button"
-                  onClick={() => setRetryTick((current) => current + 1)}
+                  onClick={problemQuery.reload}
                 >
                   重试
                 </button>
@@ -598,7 +582,7 @@ export function LeetCodePage({
               <p>{error}</p>
               <button
                 type="button"
-                onClick={() => setRetryTick((current) => current + 1)}
+              onClick={problemQuery.reload}
               >
                 重新加载
               </button>

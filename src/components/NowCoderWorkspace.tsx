@@ -6,6 +6,15 @@ import {
   usePersistentValue,
 } from "../lib/persistent-value";
 import {
+  invalidateSessionQueries,
+  loadSessionQuery,
+  markSessionQueriesStale,
+  peekSessionQuery,
+  setSessionQuery,
+  shouldRefreshSessionQuery,
+  useSessionQuery,
+} from "../lib/query-cache";
+import {
   fetchNowCoderFavoriteStatus,
   fetchNowCoderLatestCode,
   fetchNowCoderProblem,
@@ -114,9 +123,21 @@ export function NowCoderWorkspace({
   onCancelLogin,
   onSubmission,
 }: NowCoderWorkspaceProps) {
-  const [detail, setDetail] = useState<NowCoderProblemDetail | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const accountScope = account.connected
+    ? String(account.userId ?? account.username ?? "connected")
+    : "anonymous";
+  const detailKey = `nowcoder:${accountScope}:detail:${target.uuid}`;
+  const detailQuery = useSessionQuery<NowCoderProblemDetail>(
+    detailKey,
+    () => fetchNowCoderProblem(target),
+    { staleTimeMs: 5 * 60_000 },
+  );
+  const detail = detailQuery.data;
+  const loading = detailQuery.loading;
+  const loadError = detailQuery.error;
+  const favoriteKey = detail
+    ? `nowcoder:${accountScope}:favorite:${detail.questionId}`
+    : null;
   const storageDraftKey = draftKey(target.uuid);
   const [code, setCode] = usePersistentValue(
     "learning",
@@ -130,13 +151,19 @@ export function NowCoderWorkspace({
       legacyKey: storageDraftKey,
     },
   );
-  const [languageId, setLanguageId] = useState<number | null>(null);
-  const [testInput, setTestInput] = useState("");
-  const [testOutput, setTestOutput] = useState("");
+  const [languageId, setLanguageId] = useState<number | null>(
+    () => detail?.selectedLanguage?.id ?? detail?.languages[0]?.id ?? null,
+  );
+  const [testInput, setTestInput] = useState(
+    () => detail?.samples[0]?.input ?? "",
+  );
+  const [testOutput, setTestOutput] = useState(
+    () => detail?.samples[0]?.output ?? "",
+  );
   const [running, setRunning] = useState<"run" | "submit" | null>(null);
   const [judge, setJudge] = useState<JudgeView | null>(null);
   const [consoleOpen, setConsoleOpen] = useState(false);
-  const [favorite, setFavorite] = useState(false);
+  const [favorite, setFavorite] = useState(() => Boolean(detail?.favorite));
   const [favoriteBusy, setFavoriteBusy] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState<
     "latest" | "accepted" | null
@@ -158,6 +185,7 @@ export function NowCoderWorkspace({
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [history, setHistory] = useState<NowCoderSubmissionRecord[]>([]);
   const requestLockRef = useRef(false);
+  const favoriteTouchedRef = useRef(false);
 
   const selectedLanguage: NowCoderLanguage | null =
     detail?.languages.find((language) => language.id === languageId) ??
@@ -171,55 +199,50 @@ export function NowCoderWorkspace({
   const isJava = isJavaLanguage(selectedLanguage);
 
   useEffect(() => {
-    let cancelled = false;
-    requestLockRef.current = false;
-    setLoading(true);
-    setLoadError(null);
-    setDetail(null);
-    setJudge(null);
-    setConsoleOpen(false);
-    setFavorite(false);
-    setFavoriteBusy(false);
-    setRestoreBusy(null);
-    setHeaderNotice(null);
-    setEditorMaximized(false);
-    setHistoryOpen(false);
-    setHistory([]);
-    setHistoryError(null);
-    setHistoryLoading(false);
-    void fetchNowCoderProblem(target)
-      .then((next) => {
-        if (cancelled) return;
-        setDetail(next);
-        setLanguageId(next.selectedLanguage?.id ?? null);
-        setTestInput(next.samples[0]?.input ?? "");
-        setTestOutput(next.samples[0]?.output ?? "");
-        setFavorite(Boolean(next.favorite));
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) setLoadError(describeError(reason));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-      requestLockRef.current = false;
-    };
-  }, [target.uuid]);
+    if (!detail) return;
+    setLanguageId((current) =>
+      current != null &&
+      detail.languages.some((language) => language.id === current)
+        ? current
+        : detail.selectedLanguage?.id ?? detail.languages[0]?.id ?? null,
+    );
+    setTestInput((current) => current || detail.samples[0]?.input || "");
+    setTestOutput((current) => current || detail.samples[0]?.output || "");
+    if (!favoriteTouchedRef.current) {
+      setFavorite(Boolean(detail.favorite));
+    }
+  }, [detail]);
 
   useEffect(() => {
-    if (!account.connected || !detail) return;
+    if (!account.connected || !detail || !favoriteKey) return;
+    if (!shouldRefreshSessionQuery(favoriteKey, 5 * 60_000)) {
+      const cached = peekSessionQuery<boolean>(favoriteKey);
+      if (cached && !favoriteTouchedRef.current) {
+        setFavorite(cached.data);
+        setSessionQuery<NowCoderProblemDetail>(detailKey, {
+          ...detail,
+          favorite: cached.data,
+        });
+      }
+      return;
+    }
     let cancelled = false;
-    void fetchNowCoderFavoriteStatus(detail.questionId)
+    void loadSessionQuery(favoriteKey, () =>
+      fetchNowCoderFavoriteStatus(detail.questionId),
+    )
       .then((next) => {
-        if (!cancelled) setFavorite(next);
+        if (cancelled || favoriteTouchedRef.current) return;
+        setFavorite(next);
+        setSessionQuery<NowCoderProblemDetail>(detailKey, {
+          ...detail,
+          favorite: next,
+        });
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [account.connected, detail]);
+  }, [account.connected, detail, detailKey, favoriteKey]);
 
   useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
@@ -340,6 +363,8 @@ export function NowCoderWorkspace({
         durationMs: result.timeConsumption,
         output: result.output,
       });
+      markSessionQueriesStale(`nowcoder:${accountScope}:questions:`);
+      markSessionQueriesStale(`nowcoder:${accountScope}:knowledge:`);
     } catch (error) {
       setJudge({
         status: "请求失败",
@@ -362,6 +387,15 @@ export function NowCoderWorkspace({
     setHeaderNotice(null);
     try {
       const next = await setNowCoderFavorite(detail.questionId, !favorite);
+      favoriteTouchedRef.current = true;
+      if (favoriteKey) {
+        invalidateSessionQueries(favoriteKey);
+        setSessionQuery(favoriteKey, next);
+      }
+      setSessionQuery<NowCoderProblemDetail>(detailKey, {
+        ...detail,
+        favorite: next,
+      });
       setFavorite(next);
       setHeaderNotice(next ? "已收藏到牛客。" : "已取消收藏。");
     } catch (error) {

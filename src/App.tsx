@@ -52,6 +52,7 @@ import {
   getRecommendation,
   getTodayPlan,
 } from "./lib/training";
+import { invalidateSessionQueries } from "./lib/query-cache";
 import type {
   AppView,
   LeetCodeTarget,
@@ -214,6 +215,33 @@ function AppContent() {
     string | null
   >(null);
   const [nowCoderRestoreBusy, setNowCoderRestoreBusy] = useState(false);
+  const leetcodeScope = leetcodeAccount.connected
+    ? leetcodeAccount.userSlug ?? leetcodeAccount.username ?? "connected"
+    : "anonymous";
+  const nowCoderScope = nowCoderAccount.connected
+    ? String(nowCoderAccount.userId ?? nowCoderAccount.username ?? "connected")
+    : "anonymous";
+  const previousLeetcodeScopeRef = useRef(leetcodeScope);
+  const previousNowCoderScopeRef = useRef(nowCoderScope);
+
+  useEffect(() => {
+    const previous = previousLeetcodeScopeRef.current;
+    if (previous === leetcodeScope) return;
+    if (previous !== "anonymous") {
+      invalidateSessionQueries(`leetcode:${previous}:`);
+    }
+    previousLeetcodeScopeRef.current = leetcodeScope;
+  }, [leetcodeScope]);
+
+  useEffect(() => {
+    const previous = previousNowCoderScopeRef.current;
+    if (previous === nowCoderScope) return;
+    if (previous !== "anonymous") {
+      invalidateSessionQueries(`nowcoder:${previous}:`);
+    }
+    previousNowCoderScopeRef.current = nowCoderScope;
+  }, [nowCoderScope]);
+
   const leetcodeSync = useLeetCodeSync(leetcodeAccount);
   const loginPollRef = useRef<number | null>(null);
   const loginRunRef = useRef(0);

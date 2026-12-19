@@ -4,6 +4,7 @@ import {
   nullablePositiveIntegerCodec,
   usePersistentValue,
 } from "../lib/persistent-value";
+import { useSessionQuery } from "../lib/query-cache";
 import {
   collectNowCoderSectionQuestions,
   fetchNowCoderCatalog,
@@ -48,10 +49,6 @@ const DIFFICULTY_OPTIONS = [
   { value: "5", label: "困难" },
 ];
 
-function describeError(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
-}
-
 function statusLabel(
   status: NowCoderAcceptStatus,
   connected: boolean,
@@ -78,10 +75,6 @@ export function NowCoderPage({
   onCancelLogin,
   onLogout,
 }: NowCoderPageProps) {
-  const [catalog, setCatalog] = useState<NowCoderCatalog | null>(null);
-  const [catalogLoading, setCatalogLoading] = useState(true);
-  const [catalogError, setCatalogError] = useState<string | null>(null);
-  const [catalogRetryTick, setCatalogRetryTick] = useState(0);
   const [selectedTopicId, setSelectedTopicId, selectedTopicSetting] =
     usePersistentValue<number | null>(
       "learning",
@@ -93,51 +86,46 @@ export function NowCoderPage({
         legacyKey: TOPIC_STORAGE_KEY,
       },
     );
-  const [knowledge, setKnowledge] = useState<NowCoderKnowledge | null>(null);
-  const [pageData, setPageData] = useState<NowCoderQuestionPage | null>(null);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [difficulty, setDifficulty] = useState<DifficultyFilter>("");
   const [status, setStatus] = useState<StatusFilter>("");
   const [page, setPage] = useState(1);
   const [jumpValue, setJumpValue] = useState("");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [retryTick, setRetryTick] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const connected = account.connected;
+  const accountScope = connected
+    ? String(account.userId ?? account.username ?? "connected")
+    : "anonymous";
+  const catalogQuery = useSessionQuery<NowCoderCatalog>(
+    `nowcoder:${accountScope}:catalog`,
+    () => fetchNowCoderCatalog(),
+    {
+      enabled: selectedTopicSetting.hydrated,
+      staleTimeMs: 10 * 60_000,
+    },
+  );
+  const catalog = catalogQuery.data;
+  const catalogLoading = catalogQuery.loading;
+  const catalogError = catalogQuery.error;
   const username = account.username ?? "牛客用户";
   const avatarInitial = username.trim().charAt(0).toUpperCase() || "牛";
   const selectedTopic =
     catalog?.topics.find((topic) => topic.id === selectedTopicId) ?? null;
 
   useEffect(() => {
-    if (!selectedTopicSetting.hydrated) return;
-    let cancelled = false;
-    setCatalogLoading(true);
-    setCatalogError(null);
-    void fetchNowCoderCatalog()
-      .then((next) => {
-        if (cancelled) return;
-        setCatalog(next);
-        setSelectedTopicId((current) => {
-          if (current != null && next.topics.some((topic) => topic.id === current)) {
-            return current;
-          }
-          return next.defaultTopicId ?? next.topics[0]?.id ?? null;
-        });
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) setCatalogError(describeError(reason));
-      })
-      .finally(() => {
-        if (!cancelled) setCatalogLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [catalogRetryTick, selectedTopicSetting.hydrated]);
+    if (!catalog) return;
+    setSelectedTopicId((current) => {
+      if (
+        current != null &&
+        catalog.topics.some((topic) => topic.id === current)
+      ) {
+        return current;
+      }
+      return catalog.defaultTopicId ?? catalog.topics[0]?.id ?? null;
+    });
+  }, [catalog, setSelectedTopicId]);
 
   useEffect(() => {
     const next = search.trim();
@@ -149,45 +137,21 @@ export function NowCoderPage({
     return () => window.clearTimeout(timer);
   }, [debouncedSearch, search]);
 
-  useEffect(() => {
-    if (!selectedTopic || selectedTopic.kind !== "tree" || selectedTopic.pid == null) {
-      return;
-    }
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setPageData(null);
-    void fetchNowCoderKnowledge(selectedTopic.pid)
-      .then((next) => {
-        if (!cancelled) setKnowledge(next);
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) {
-          setKnowledge(null);
-          setError(describeError(reason));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    account.connected,
-    retryTick,
-    selectedTopic?.id,
-    selectedTopic?.kind,
-    selectedTopic?.pid,
-  ]);
+  const treeTopic = selectedTopic?.kind === "tree" ? selectedTopic : null;
+  const knowledgeQuery = useSessionQuery<NowCoderKnowledge>(
+    treeTopic?.pid != null
+      ? `nowcoder:${accountScope}:knowledge:${treeTopic.pid}`
+      : null,
+    () => fetchNowCoderKnowledge(treeTopic!.pid!),
+    {
+      enabled: Boolean(treeTopic && treeTopic.pid != null),
+      staleTimeMs: 2 * 60_000,
+    },
+  );
+  const knowledge = knowledgeQuery.data;
 
-  useEffect(() => {
-    if (!selectedTopic || selectedTopic.kind !== "list") return;
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    setKnowledge(null);
-    const judgeStatus: 1 | 2 | 3 | null = !connected
+  const listTopic = selectedTopic?.kind === "list" ? selectedTopic : null;
+  const judgeStatus: 1 | 2 | 3 | null = !connected
       ? null
       : status === "solved"
         ? 1
@@ -196,45 +160,42 @@ export function NowCoderPage({
           : status === "todo"
             ? 3
             : null;
-    void fetchNowCoderTopicQuestions({
-      topicId: selectedTopic.id,
-      page,
-      pageSize: PAGE_SIZE,
-      difficulty: difficulty ? Number(difficulty) : null,
-      judgeStatus,
-      title: debouncedSearch || undefined,
-      order: "questionId",
-      asc: true,
-    })
-      .then((next) => {
-        if (cancelled) return;
-        setPageData(next);
-        if (page > 1 && page > next.totalPage) {
-          setPage(next.totalPage);
-        }
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) {
-          setPageData(null);
-          setError(describeError(reason));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    account.connected,
-    debouncedSearch,
-    difficulty,
-    page,
-    retryTick,
-    selectedTopic?.id,
-    selectedTopic?.kind,
-    status,
-  ]);
+  const questionsQuery = useSessionQuery<NowCoderQuestionPage>(
+    listTopic
+      ? `nowcoder:${accountScope}:questions:${listTopic.id}:${JSON.stringify({
+          difficulty,
+          judgeStatus,
+          page,
+          search: debouncedSearch,
+        })}`
+      : null,
+    () =>
+      fetchNowCoderTopicQuestions({
+        topicId: listTopic!.id,
+        page,
+        pageSize: PAGE_SIZE,
+        difficulty: difficulty ? Number(difficulty) : null,
+        judgeStatus,
+        title: debouncedSearch || undefined,
+        order: "questionId",
+        asc: true,
+      }),
+    {
+      enabled: Boolean(listTopic),
+      staleTimeMs: 60_000,
+    },
+  );
+  const pageData = questionsQuery.data;
+  const isTreeTopic = Boolean(treeTopic);
+  const activeQuery = isTreeTopic ? knowledgeQuery : questionsQuery;
+  const loading = activeQuery.loading;
+  const error = activeQuery.error;
+
+  useEffect(() => {
+    if (pageData && page > 1 && page > pageData.totalPage) {
+      setPage(pageData.totalPage);
+    }
+  }, [page, pageData]);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: 0 });
@@ -263,9 +224,6 @@ export function NowCoderPage({
   function selectTopic(topicId: number) {
     if (topicId === selectedTopicId) return;
     setSelectedTopicId(topicId);
-    setKnowledge(null);
-    setPageData(null);
-    setError(null);
     setPage(1);
     setJumpValue("");
   }
@@ -356,7 +314,6 @@ export function NowCoderPage({
     );
   }
 
-  const isTreeTopic = selectedTopic?.kind === "tree";
   const treeTotal = knowledge ? knowledge.total : 0;
   const treeFilteredTotal = knowledgeSections.reduce(
     (sum, section) => sum + section.questions.length,
@@ -531,8 +488,8 @@ export function NowCoderPage({
           <button
             className="nc-refresh"
             type="button"
-            onClick={() => setRetryTick((current) => current + 1)}
-            disabled={!selectedTopic || loading}
+            onClick={activeQuery.reload}
+            disabled={!selectedTopic || loading || activeQuery.refreshing}
             title="刷新当前题单"
             aria-label="刷新当前题单"
           >
@@ -576,7 +533,7 @@ export function NowCoderPage({
                 加载失败
                 <button
                   type="button"
-                  onClick={() => setRetryTick((current) => current + 1)}
+                  onClick={activeQuery.reload}
                 >
                   重试
                 </button>
@@ -636,9 +593,7 @@ export function NowCoderPage({
               <p>{catalogError}</p>
               <button
                 type="button"
-                onClick={() =>
-                  setCatalogRetryTick((current) => current + 1)
-                }
+                onClick={catalogQuery.reload}
               >
                 重新加载
               </button>
@@ -653,9 +608,7 @@ export function NowCoderPage({
               <p>牛客题库目录返回为空，请稍后重试或打开牛客原站。</p>
               <button
                 type="button"
-                onClick={() =>
-                  setCatalogRetryTick((current) => current + 1)
-                }
+                onClick={catalogQuery.reload}
               >
                 重新加载
               </button>
@@ -675,7 +628,7 @@ export function NowCoderPage({
               <p>{error}</p>
               <button
                 type="button"
-                onClick={() => setRetryTick((current) => current + 1)}
+                onClick={activeQuery.reload}
               >
                 重新加载
               </button>
