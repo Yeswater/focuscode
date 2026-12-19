@@ -103,7 +103,7 @@ export function WindowTabs({
     <header
       className={`window-tabbar ${macTrafficLights ? "has-macos-controls" : ""}`}
       aria-label="窗口标签栏"
-      data-tauri-drag-region
+      data-tauri-drag-region="deep"
     >
       <div className="window-tab-history" aria-label="标签页历史">
         <button
@@ -134,7 +134,6 @@ export function WindowTabs({
           role="tablist"
           aria-label="已打开的页面"
           ref={stripRef}
-          data-tauri-drag-region
         >
           {tabs.map((tab, index) => {
             const active = tab.id === activeTabId;
@@ -200,7 +199,12 @@ export function WindowTabs({
             <Icon name="plus" size={15} />
           </button>
           {launcherOpen && (
-            <div className="window-tab-launcher" role="menu" aria-label="打开页面">
+            <div
+              className="window-tab-launcher"
+              role="menu"
+              aria-label="打开页面"
+              data-tauri-drag-region="false"
+            >
               <span className="window-tab-launcher-label">打开页面</span>
               {navigationItems.map((item) => (
                 <button
@@ -220,11 +224,7 @@ export function WindowTabs({
           )}
         </div>
 
-        <div
-          className="window-tabbar-drag-fill"
-          data-tauri-drag-region
-          aria-hidden="true"
-        />
+        <div className="window-tabbar-drag-fill" aria-hidden="true" />
       </div>
     </header>
   );
