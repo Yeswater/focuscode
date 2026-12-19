@@ -299,12 +299,22 @@ export async function executeAgentTool(input: {
           };
         }
         if (section === "clarify") {
+          if (context.clarifyQuestions.length === 0) {
+            return {
+              content:
+                "当前题目没有需要澄清的问题，题面信息已经完整。不要再次调用 read_problem_section，请直接基于现有信息回答用户。",
+              isError: false,
+            };
+          }
           return {
             content: JSON.stringify(context.clarifyQuestions, null, 2),
             isError: false,
           };
         }
-        return { content: "未知题面分区。", isError: true };
+        return {
+          content: "未知题面分区，可用值为 prompt 或 clarify。",
+          isError: true,
+        };
       }
       case AGENT_TOOL_NAMES.runSamples: {
         const result = await surface.runSamples(context.code);

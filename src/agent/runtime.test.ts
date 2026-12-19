@@ -356,3 +356,199 @@ test("draw_diagram refuses script tags in labels", async () => {
   assert.equal(execution.isError, true);
   assert.match(execution.content, /脚本/);
 });
+
+test("runtime streams reasoning and replays it to the next model step", async () => {
+  const reasoningDeltas: string[] = [];
+  const textDeltas: string[] = [];
+  let stepStarts = 0;
+  let step = 0;
+  let replayedReasoning: string | undefined;
+  const gateway: AgentModelGateway = async (
+    request,
+    callbacks,
+  ) => {
+    step += 1;
+    if (step === 1) {
+      callbacks.onReasoningDelta?.("先读题面。");
+      const toolResult = request.messages.find(
+        (message) => message.role === "tool",
+      );
+      assert.equal(toolResult, undefined);
+      return {
+        content: "我先确认题面。",
+        reasoning: "先读题面。",
+        finishReason: "tool_calls",
+        toolCalls: [
+          {
+            id: "call_prompt",
+            name: "read_problem_section",
+            arguments: JSON.stringify({ section: "prompt" }),
+          },
+        ],
+      };
+    }
+    const assistant = request.messages.find(
+      (message) =>
+        message.role === "assistant" && message.toolCalls?.length,
+    );
+    replayedReasoning =
+      assistant && assistant.role === "assistant"
+        ? assistant.reasoning
+        : undefined;
+    callbacks.onReasoningDelta?.("整理答案。");
+    callbacks.onTextDelta?.("这是一道");
+    callbacks.onTextDelta?.("二叉树题。");
+    return {
+      content: "这是一道二叉树题。",
+      reasoning: "整理答案。",
+      finishReason: "stop",
+      toolCalls: [],
+    };
+  };
+  const session = await runAgentTurn({
+    session: createSession(),
+    userText: "解释这题是什么意思",
+    surface: createSurface(),
+    signal: new AbortController().signal,
+    gateway,
+    callbacks: {
+      onStepStart: () => {
+        stepStarts += 1;
+      },
+      onReasoningDelta: (delta) => reasoningDeltas.push(delta),
+      onTextDelta: (delta) => textDeltas.push(delta),
+    },
+    persist: async (value) => value,
+  });
+  assert.equal(stepStarts, 2);
+  assert.deepEqual(reasoningDeltas, ["先读题面。", "整理答案。"]);
+  assert.deepEqual(textDeltas, ["这是一道", "二叉树题。"]);
+  assert.equal(replayedReasoning, "先读题面。");
+  const assistants = session.events.filter(
+    (event) => event.type === "assistant",
+  );
+  assert.equal(assistants.length, 2);
+  if (assistants[0].type === "assistant") {
+    assert.equal(assistants[0].reasoning, "先读题面。");
+    assert.equal(assistants[0].content, "我先确认题面。");
+  }
+  if (assistants[1].type === "assistant") {
+    assert.equal(assistants[1].reasoning, "整理答案。");
+    assert.equal(assistants[1].toolCalls, undefined);
+  }
+  const last = session.events.at(-1);
+  assert.equal(last?.type, "turn");
+  if (last?.type === "turn") assert.equal(last.status, "completed");
+});
+
+test("runtime fails instead of silently completing an empty answer", async () => {
+  const session = await runAgentTurn({
+    session: createSession(),
+    userText: "解释这题是什么意思",
+    surface: createSurface(),
+    signal: new AbortController().signal,
+    gateway: async () => ({
+      content: "",
+      reasoning: "只有思考没有正文。",
+      finishReason: "stop",
+      toolCalls: [],
+    }),
+    persist: async (value) => value,
+  });
+  const last = session.events.at(-1);
+  assert.equal(last?.type, "turn");
+  if (last?.type === "turn") {
+    assert.equal(last.status, "failed");
+    assert.match(last.error ?? "", /没有生成最终回答/);
+  }
+  const assistant = session.events.find(
+    (event) => event.type === "assistant",
+  );
+  assert.ok(assistant);
+  if (assistant?.type === "assistant") {
+    assert.equal(assistant.reasoning, "只有思考没有正文。");
+  }
+});
+
+test("runtime marks truncated output as failed and keeps partial answer", async () => {
+  const session = await runAgentTurn({
+    session: createSession(),
+    userText: "解释这题是什么意思",
+    surface: createSurface(),
+    signal: new AbortController().signal,
+    gateway: async () => ({
+      content: "先看根节点……",
+      finishReason: "length",
+      toolCalls: [],
+    }),
+    persist: async (value) => value,
+  });
+  const assistant = session.events.find(
+    (event) => event.type === "assistant",
+  );
+  assert.ok(assistant);
+  if (assistant?.type === "assistant") {
+    assert.equal(assistant.content, "先看根节点……");
+  }
+  const last = session.events.at(-1);
+  assert.equal(last?.type, "turn");
+  if (last?.type === "turn") {
+    assert.equal(last.status, "failed");
+    assert.match(last.error ?? "", /长度上限/);
+  }
+});
+
+test("runtime avoids executing the same tool call twice in one turn", async () => {
+  let step = 0;
+  const gateway: AgentModelGateway = async () => {
+    step += 1;
+    if (step <= 2) {
+      return {
+        content: "",
+        reasoning: `第 ${step} 步读取题面。`,
+        finishReason: "tool_calls",
+        toolCalls: [
+          {
+            id: `call_prompt_${step}`,
+            name: "read_problem_section",
+            arguments: JSON.stringify({ section: "prompt" }),
+          },
+        ],
+      };
+    }
+    return result("题面讲的是合并多棵二叉搜索树。");
+  };
+  const session = await runAgentTurn({
+    session: createSession(),
+    userText: "解释这题是什么意思",
+    surface: createSurface(),
+    signal: new AbortController().signal,
+    gateway,
+    persist: async (value) => value,
+  });
+  const tools = session.events.filter(
+    (event) => event.type === "tool",
+  );
+  assert.equal(tools.length, 2);
+  if (tools[1].type === "tool") {
+    assert.match(tools[1].content, /相同参数/);
+  }
+  const last = session.events.at(-1);
+  assert.equal(last?.type, "turn");
+  if (last?.type === "turn") assert.equal(last.status, "completed");
+});
+
+test("clarify section explains when there are no questions", async () => {
+  const execution = await executeAgentTool({
+    call: {
+      id: "call_clarify",
+      name: "read_problem_section",
+      arguments: JSON.stringify({ section: "clarify" }),
+    },
+    context: { ...pageContext, clarifyQuestions: [] },
+    surface: createSurface({ getProblem: () => pageContext }),
+    signal: new AbortController().signal,
+  });
+  assert.equal(execution.isError, false);
+  assert.match(execution.content, /没有需要澄清的问题/);
+});

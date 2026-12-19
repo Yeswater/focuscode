@@ -21,13 +21,17 @@ const MAX_CONVERSATION_MESSAGES = 50;
 
 export type AgentModelGateway = (
   request: AgentModelRequest,
-  callbacks: { onTextDelta?: (delta: string) => void },
+  callbacks: {
+    onTextDelta?: (delta: string) => void;
+    onReasoningDelta?: (delta: string) => void;
+  },
   signal?: AbortSignal,
 ) => Promise<AgentModelResult>;
 
 export type AgentTurnCallbacks = {
   onSession?: (session: AgentSession) => void;
   onTextDelta?: (delta: string) => void;
+  onReasoningDelta?: (delta: string) => void;
   onStepStart?: () => void;
 };
 
@@ -62,6 +66,7 @@ function systemPrompt() {
     "- 不要在回答里提及内部模式或让用户选择模式。",
     "- 当需要直观展示算法状态变化（指针移动、链表反转、区间收缩、栈/队列变化等），或用户要求图文题解时，调用 draw_diagram 生成一张本地 draw.io 图，再用简短文字点出关键；一张图聚焦一个过程。",
     "- 只有用户明确要求修改代码或查看完整代码方案时，才调用 propose_code_change。任何提案都必须等待用户点击应用。",
+    "- 工具已经返回结果或说明无内容时，直接回答用户；不要重复调用参数相同的工具。",
   ].join("\n");
 }
 
@@ -119,6 +124,7 @@ function eventMessages(session: AgentSession): AgentMessage[] {
       messages.push({
         role: "assistant",
         content: event.content,
+        reasoning: event.reasoning,
         toolCalls: event.toolCalls,
       });
     } else if (event.type === "tool") {
@@ -226,6 +232,7 @@ export async function runAgentTurn(input: RunAgentTurnInput) {
   await save();
 
   const definitions: AgentToolDefinition[] = agentToolDefinitions(context);
+  const executedToolCalls = new Map<string, string>();
   for (let step = 0; step < MAX_MODEL_STEPS; step += 1) {
     if (input.signal.aborted) {
       return finishTurn(randomId("turn"), "cancelled", "用户已取消");
@@ -235,13 +242,16 @@ export async function runAgentTurn(input: RunAgentTurnInput) {
       requestId: randomId("model"),
       messages: buildAgentModelMessages(session, surface, context),
       tools: definitions,
-      maxOutputTokens: 4096,
+      maxOutputTokens: 8192,
     };
     let result: AgentModelResult;
     try {
       result = await gateway(
         request,
-        { onTextDelta: callbacks.onTextDelta },
+        {
+          onTextDelta: callbacks.onTextDelta,
+          onReasoningDelta: callbacks.onReasoningDelta,
+        },
         input.signal,
       );
     } catch (error) {
@@ -257,22 +267,66 @@ export async function runAgentTurn(input: RunAgentTurnInput) {
     if (input.signal.aborted) {
       return finishTurn(randomId("turn"), "cancelled", "用户已取消");
     }
-    appendEvent(session, {
-      type: "assistant",
-      id: randomId("assistant"),
-      at: Date.now(),
-      content: result.content,
-      model: session.model,
-      toolCalls: result.toolCalls.length ? result.toolCalls : undefined,
-    });
-    await save();
-    if (!result.toolCalls.length) {
+    const content = result.content;
+    const reasoning = result.reasoning?.trim() ? result.reasoning : undefined;
+    const toolCalls = result.toolCalls;
+    const finishReason = result.finishReason;
+    if (content.trim() || reasoning || toolCalls.length) {
+      appendEvent(session, {
+        type: "assistant",
+        id: randomId("assistant"),
+        at: Date.now(),
+        content,
+        model: session.model,
+        reasoning,
+        toolCalls: toolCalls.length ? toolCalls : undefined,
+      });
+      await save();
+    }
+    if (finishReason === "length") {
+      return finishTurn(
+        randomId("turn"),
+        "failed",
+        "模型输出达到长度上限，回答被截断。请重试，或发送“继续”。",
+      );
+    }
+    if (finishReason === "content_filter") {
+      return finishTurn(
+        randomId("turn"),
+        "failed",
+        "模型输出被内容安全策略中断，请调整问题后重试。",
+      );
+    }
+    if (!content.trim() && !toolCalls.length) {
+      return finishTurn(
+        randomId("turn"),
+        "failed",
+        reasoning
+          ? "模型只返回了思考过程，没有生成最终回答，请重试。"
+          : "模型没有返回有效内容，请重试。",
+      );
+    }
+    if (!toolCalls.length) {
       return finishTurn(randomId("turn"), "completed");
     }
     let waitingForUser = false;
-    for (const call of result.toolCalls) {
+    for (const call of toolCalls) {
       if (input.signal.aborted) {
         return finishTurn(randomId("turn"), "cancelled", "用户已取消");
+      }
+      const signature = `${call.name}:${call.arguments.trim()}`;
+      if (executedToolCalls.has(signature)) {
+        appendEvent(session, {
+          type: "tool",
+          id: randomId("tool"),
+          at: Date.now(),
+          callId: call.id,
+          name: call.name,
+          content: `本轮已经用相同参数调用过 ${call.name}，结果与前面一致。请直接基于已有结果回答用户，不要再次调用相同工具。`,
+          isError: false,
+        });
+        await save();
+        continue;
       }
       const execution = await executeAgentTool({
         call,
@@ -280,6 +334,7 @@ export async function runAgentTurn(input: RunAgentTurnInput) {
         surface,
         signal: input.signal,
       });
+      executedToolCalls.set(signature, execution.content);
       appendEvent(session, {
         type: "tool",
         id: randomId("tool"),

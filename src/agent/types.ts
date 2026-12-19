@@ -43,6 +43,7 @@ export type AgentMessage =
       role: "system" | "user" | "assistant";
       content: string;
       toolCalls?: AgentToolCall[];
+      reasoning?: string;
     }
   | {
       role: "tool";
@@ -59,6 +60,7 @@ export type AgentModelRequest = {
 
 export type AgentModelEvent =
   | { type: "text-delta"; delta: string }
+  | { type: "reasoning-delta"; delta: string }
   | { type: "tool-call"; call: AgentToolCall }
   | {
       type: "usage";
@@ -70,6 +72,7 @@ export type AgentModelEvent =
 
 export type AgentModelResult = {
   content: string;
+  reasoning?: string;
   toolCalls: AgentToolCall[];
   finishReason: string | null;
   usage?: {
@@ -118,6 +121,7 @@ export type AgentStoredEvent =
       at: number;
       content: string;
       model: string;
+      reasoning?: string;
       toolCalls?: AgentToolCall[];
     }
   | {
