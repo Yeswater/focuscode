@@ -15,8 +15,12 @@ import {
   publicAgentConfig,
   readAgentProviderConfig,
   saveAgentProviderConfig,
+  updateAgentModelCatalog,
 } from "./agent-config";
-import { streamOpenAiCompletion } from "./agent-provider";
+import {
+  fetchProviderModels,
+  streamOpenAiCompletion,
+} from "./agent-provider";
 import type { AgentModelRequest } from "../src/agent/types";
 import { LocalAuthManager, resolveAllowedOrigins } from "./local-session";
 import {
@@ -376,6 +380,28 @@ export function createPlatformApp(options: PlatformAppOptions = {}) {
       });
     } catch (error) {
       response.status(400).json(toErrorResponse(error));
+    }
+  });
+
+  app.post("/api/agent/models", async (_request, response) => {
+    try {
+      const config = readAgentProviderConfig();
+      if (!config?.apiKey) {
+        response.status(400).json({
+          ok: false,
+          error: "请先保存模型 API Key，再自动获取模型列表。",
+        });
+        return;
+      }
+      const models = await fetchProviderModels(config);
+      updateAgentModelCatalog(models, Date.now());
+      const updated = readAgentProviderConfig();
+      response.json({
+        ok: true,
+        ...publicAgentConfig(updated),
+      });
+    } catch (error) {
+      response.status(502).json(toErrorResponse(error));
     }
   });
 

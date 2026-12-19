@@ -17,11 +17,11 @@ export function LinkedSolutionButton({
       type="button"
       className={`solution-link-badge ${className}`.trim()}
       onClick={onClick}
-      aria-label={`查看已关联的 ${count} 条题解笔记`}
-      title={`查看已关联的 ${count} 条题解笔记`}
+      aria-label={`查看这道题的 ${count} 篇 AI 题解`}
+      title={`查看这道题的 ${count} 篇 AI 题解（Markdown + PNG 图示）`}
     >
-      <Icon name="note" size={11} />
-      <span>题解</span>
+      <Icon name="spark" size={11} />
+      <span>AI 题解</span>
       <strong>{count}</strong>
     </button>
   );

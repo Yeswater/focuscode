@@ -7,6 +7,7 @@ import {
   publicAgentConfig,
   readAgentProviderConfig,
   saveAgentProviderConfig,
+  updateAgentModelCatalog,
 } from "./agent-config";
 import {
   DEEPSEEK_BASE_URL,
@@ -181,6 +182,55 @@ test("legacy agent config migrates provider from its endpoint", async () => {
       readAgentProviderConfig(deepseekFile)?.model,
       DEEPSEEK_PRO_MODEL,
     );
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("agent config persists discovered models and sync timestamp", async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), "focuscode-agent-"));
+  const file = path.join(directory, "agent.json");
+  try {
+    const initial = saveAgentProviderConfig(
+      { provider: "deepseek", apiKey: "deepseek-secret" },
+      file,
+    );
+    assert.equal(initial.models.length, 2);
+    assert.equal(initial.models[0].contextWindow, 1_048_576);
+
+    updateAgentModelCatalog(
+      [
+        {
+          id: "deepseek-flash",
+          name: "DeepSeek-V4.1-Flash",
+          contextWindow: 1_048_576,
+          maxOutputTokens: 393_216,
+          inputModalities: ["text", "image"],
+          supportsVision: true,
+          supportsTools: true,
+          effortLevels: ["low", "high", "max"],
+          source: "official",
+        },
+        {
+          id: "deepseek-v5-preview",
+          name: "DeepSeek-V5-Preview",
+          contextWindow: 2_000_000,
+          inputModalities: ["text"],
+          supportsVision: false,
+          source: "discovered",
+        },
+      ],
+      1_780_000_000_000,
+      file,
+    );
+    const read = readAgentProviderConfig(file);
+    assert.equal(read?.modelsSyncedAt, 1_780_000_000_000);
+    assert.deepEqual(
+      publicAgentConfig(read).models.map((model) => model.id),
+      ["deepseek-flash", "deepseek-v5-preview"],
+    );
+    assert.equal(read?.apiKey, "deepseek-secret");
+    assert.equal(read?.model, DEEPSEEK_DEFAULT_MODEL);
   } finally {
     await fs.rm(directory, { recursive: true, force: true });
   }

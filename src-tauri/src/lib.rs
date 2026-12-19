@@ -35,6 +35,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             agent::agent_get_config,
             agent::agent_save_config,
+            agent::agent_discover_models,
             agent::agent_complete,
             agent::agent_cancel,
             storage::load_area,

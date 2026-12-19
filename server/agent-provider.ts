@@ -4,6 +4,10 @@ import type {
   AgentModelRequest,
   AgentToolCall,
 } from "../src/agent/types";
+import {
+  parseProviderModelsPayload,
+  type AgentModelOption,
+} from "../src/agent/providers";
 import type { AgentProviderConfig } from "./agent-config";
 
 type OpenAiToolAccumulator = {
@@ -55,6 +59,43 @@ function providerErrorMessage(raw: string, status: number) {
   }
   const fallback = raw.trim().slice(0, 300);
   return fallback || `模型提供方返回 HTTP ${status}`;
+}
+
+export async function fetchProviderModels(
+  config: Pick<AgentProviderConfig, "provider" | "baseUrl" | "apiKey">,
+  signal?: AbortSignal,
+): Promise<AgentModelOption[]> {
+  let response: globalThis.Response;
+  try {
+    response = await fetch(`${config.baseUrl}/models`, {
+      method: "GET",
+      headers: {
+        accept: "application/json",
+        authorization: `Bearer ${config.apiKey}`,
+      },
+      signal: signal ?? AbortSignal.timeout(15_000),
+    });
+  } catch {
+    throw new Error("连接模型提供方失败，无法获取模型列表。");
+  }
+  if (!response.ok) {
+    const raw = await response.text().catch(() => "");
+    if (response.status === 401 || response.status === 403) {
+      throw new Error("API Key 无效或无权读取模型列表。");
+    }
+    throw new Error(providerErrorMessage(raw, response.status));
+  }
+  let payload: unknown;
+  try {
+    payload = (await response.json()) as unknown;
+  } catch {
+    throw new Error("模型提供方返回的模型列表不是有效 JSON。");
+  }
+  const models = parseProviderModelsPayload(payload, config.provider);
+  if (models.length === 0) {
+    throw new Error("模型提供方未返回任何可用模型。");
+  }
+  return models;
 }
 
 export function createOpenAiStreamDecoder(
@@ -170,7 +211,7 @@ export function createOpenAiStreamDecoder(
 
 export async function streamOpenAiCompletion(
   request: AgentModelRequest,
-  config: AgentProviderConfig,
+  config: Pick<AgentProviderConfig, "provider" | "baseUrl" | "model" | "apiKey">,
   emit: (event: AgentModelEvent) => void,
   signal?: AbortSignal,
 ) {

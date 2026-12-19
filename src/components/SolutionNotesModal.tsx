@@ -1,4 +1,15 @@
 import { useEffect, useState } from "react";
+import {
+  countDrawioPages,
+  renderSolutionDiagramAssets,
+} from "../lib/drawio-png";
+import {
+  downloadSolutionMarkdown,
+  embedSolutionAssetsInMarkdown,
+  replaceDiagramSection,
+  solutionMarkdownFilename,
+} from "../lib/solution-document";
+import { isAiSolutionNote } from "../lib/solution-notes";
 import type { ArchivedSolutionNote, Topic } from "../types";
 import { AgentMarkdown } from "./AgentMarkdown";
 import { DrawioDiagram } from "./DrawioDiagram";
@@ -8,11 +19,13 @@ type SolutionNotesModalProps = {
   topic: Pick<Topic, "title">;
   notes: ArchivedSolutionNote[];
   onDelete?: (note: ArchivedSolutionNote) => void;
+  onUpdateNote?: (note: ArchivedSolutionNote) => void;
   onClose: () => void;
 };
 
 function formatDate(timestamp: number) {
   return new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
@@ -20,13 +33,187 @@ function formatDate(timestamp: number) {
   }).format(timestamp);
 }
 
+function AiSolutionCard({
+  note,
+  onDelete,
+  onUpdateNote,
+}: {
+  note: ArchivedSolutionNote;
+  onDelete?: (note: ArchivedSolutionNote) => void;
+  onUpdateNote?: (note: ArchivedSolutionNote) => void;
+}) {
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [converting, setConverting] = useState(false);
+  const [convertError, setConvertError] = useState<string | null>(null);
+  const [sourceOpen, setSourceOpen] = useState(false);
+  const assets = note.assets ?? [];
+  const totalDiagramPages = note.diagrams.reduce(
+    (total, diagram) => total + countDrawioPages(diagram.xml),
+    0,
+  );
+  const convertedPages = assets.filter(
+    (asset) => typeof asset.diagramIndex === "number",
+  ).length;
+  const missingPages = Math.max(0, totalDiagramPages - convertedPages);
+  const pngCount = assets.filter(
+    (asset) => asset.mimeType === "image/png",
+  ).length;
+
+  function exportMarkdown() {
+    const content = embedSolutionAssetsInMarkdown(note.content, assets);
+    downloadSolutionMarkdown(content, solutionMarkdownFilename(note.title));
+  }
+
+  async function convertDiagrams() {
+    if (!onUpdateNote || converting || note.diagrams.length === 0) return;
+    setConverting(true);
+    setConvertError(null);
+    try {
+      const result = await renderSolutionDiagramAssets(note.diagrams);
+      if (result.assets.length === 0) {
+        setConvertError(
+          result.failures[0]?.message ?? "Draw.io 图示未能转换为 PNG。",
+        );
+        return;
+      }
+      onUpdateNote({
+        ...note,
+        content: replaceDiagramSection(note.content, result.assets),
+        assets: result.assets,
+        updatedAt: Date.now(),
+      });
+      if (result.failures.length > 0) {
+        setConvertError(
+          `还有 ${result.failures.length} 张图示未转换：${result.failures[0].message}`,
+        );
+      }
+    } catch (error) {
+      setConvertError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setConverting(false);
+    }
+  }
+
+  return (
+    <article className="solution-note-card">
+      <header>
+        <div>
+          <strong>{note.title}</strong>
+          <small>
+            {formatDate(note.updatedAt ?? note.createdAt)} · Markdown
+            {pngCount > 0 ? ` · ${pngCount} 张 PNG` : ""}
+            {missingPages > 0 ? ` · ${missingPages} 页待转换` : ""}
+          </small>
+        </div>
+        <div className="solution-note-actions">
+          <button
+            type="button"
+            className="solution-note-action"
+            onClick={exportMarkdown}
+            title="导出内嵌 PNG 的 Markdown 文件"
+          >
+            <Icon name="book" size={13} />
+            导出 .md
+          </button>
+          {onDelete && (
+            <button
+              type="button"
+              className={`solution-note-delete ${
+                confirmDelete ? "is-confirming" : ""
+              }`}
+              onClick={() => {
+                if (confirmDelete) {
+                  onDelete(note);
+                  setConfirmDelete(false);
+                } else {
+                  setConfirmDelete(true);
+                }
+              }}
+              aria-label={
+                confirmDelete ? "确认删除 AI 题解" : "删除 AI 题解"
+              }
+              title={confirmDelete ? "再次点击确认删除" : "删除这篇 AI 题解"}
+            >
+              {confirmDelete ? (
+                "确认删除"
+              ) : (
+                <Icon name="trash" size={13} />
+              )}
+            </button>
+          )}
+        </div>
+      </header>
+
+      <AgentMarkdown content={note.content} assets={assets} />
+
+      {missingPages > 0 && (
+        <div className="solution-note-conversion">
+          <div>
+            <strong>图示尚未全部转为 PNG</strong>
+            <span>
+              还有 {missingPages} 页 Draw.io 图示未嵌入 Markdown。
+            </span>
+          </div>
+          {onUpdateNote && (
+            <button
+              type="button"
+              className="button secondary-button"
+              disabled={converting}
+              onClick={() => void convertDiagrams()}
+            >
+              {converting ? "正在转换 PNG..." : "转换为 PNG 并嵌入"}
+            </button>
+          )}
+        </div>
+      )}
+      {convertError && (
+        <p className="solution-note-error" role="alert">
+          {convertError}
+        </p>
+      )}
+
+      {note.diagrams.length > 0 && (
+        <div className="solution-diagram-source">
+          <button
+            type="button"
+            className="solution-diagram-toggle"
+            aria-expanded={sourceOpen}
+            onClick={() => setSourceOpen((current) => !current)}
+          >
+            <Icon
+              name="chevron"
+              size={14}
+              className={sourceOpen ? "is-open" : ""}
+            />
+            {sourceOpen
+              ? "收起 Draw.io 源图"
+              : `查看 Draw.io 源图（${note.diagrams.length}）`}
+          </button>
+          {sourceOpen && (
+            <div className="solution-diagram-source-list">
+              {note.diagrams.map((diagram, index) => (
+                <DrawioDiagram
+                  key={`${note.id}-diagram-${index}`}
+                  title={diagram.title}
+                  xml={diagram.xml}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </article>
+  );
+}
+
 export function SolutionNotesModal({
   topic,
   notes,
   onDelete,
+  onUpdateNote,
   onClose,
 }: SolutionNotesModalProps) {
-  const [confirmId, setConfirmId] = useState<string | null>(null);
+  const solutionNotes = notes.filter(isAiSolutionNote);
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -58,88 +245,52 @@ export function SolutionNotesModal({
       >
         <header className="solution-notes-head">
           <div>
-            <span className="eyebrow">解法笔记 · 来自 Agent 会话归档</span>
+            <span className="eyebrow">
+              AI 题解 · MARKDOWN · PNG 图示
+            </span>
             <h2 id="solution-notes-title">{topic.title}</h2>
             <p>
-              在 Agent 对话中点击回答下方的“归档到题目”，解法笔记与图示会保存在这道题下。
+              AI 生成的题解按 Markdown 保存，Draw.io 图示转为 PNG
+              嵌入正文；可随时导出为内嵌图片的单文件 .md。
             </p>
           </div>
-          <button
-            className="icon-button"
-            type="button"
-            onClick={onClose}
-            aria-label="关闭解法笔记"
-          >
-            <Icon name="close" />
-          </button>
+          <div className="solution-notes-head-actions">
+            {solutionNotes.length > 0 && (
+              <span className="solution-notes-total">
+                {solutionNotes.length} 篇
+              </span>
+            )}
+            <button
+              className="icon-button"
+              type="button"
+              onClick={onClose}
+              aria-label="关闭 AI 题解"
+            >
+              <Icon name="close" />
+            </button>
+          </div>
         </header>
 
         <div className="solution-notes-body">
-          {notes.length === 0 ? (
+          {solutionNotes.length === 0 ? (
             <div className="solution-notes-empty">
               <div className="agent-empty-mark">
-                <Icon name="note" size={18} />
+                <Icon name="spark" size={18} />
               </div>
-              <strong>还没有归档的解法笔记</strong>
+              <strong>还没有 AI 题解</strong>
               <p>
-                向 Agent 提问“生成图文题解”或让它讲解完整思路，然后在回答下方点击“归档到题目”。
+                在 Agent 对话里让助手生成完整思路或图文题解，再点击回答下方的“保存为
+                AI 题解”。Draw.io 图示会自动转换为 PNG 并嵌入 Markdown。
               </p>
             </div>
           ) : (
-            notes.map((note) => (
-              <article className="solution-note-card" key={note.id}>
-                <header>
-                  <div>
-                    <strong>{note.title}</strong>
-                    <small>
-                      {formatDate(note.createdAt)}
-                      {note.diagrams.length > 0
-                        ? ` · ${note.diagrams.length} 张图示`
-                        : ""}
-                    </small>
-                  </div>
-                  {onDelete && (
-                    <button
-                      type="button"
-                      className={`solution-note-delete ${
-                        confirmId === note.id ? "is-confirming" : ""
-                      }`}
-                      onClick={() => {
-                        if (confirmId === note.id) {
-                          onDelete(note);
-                          setConfirmId(null);
-                        } else {
-                          setConfirmId(note.id);
-                        }
-                      }}
-                      aria-label={
-                        confirmId === note.id
-                          ? "确认删除题解笔记"
-                          : "删除题解笔记"
-                      }
-                      title={
-                        confirmId === note.id
-                          ? "再次点击确认删除"
-                          : "删除这条笔记"
-                      }
-                    >
-                      {confirmId === note.id ? (
-                        "确认删除"
-                      ) : (
-                        <Icon name="trash" size={13} />
-                      )}
-                    </button>
-                  )}
-                </header>
-                <AgentMarkdown content={note.content} />
-                {note.diagrams.map((diagram, index) => (
-                  <DrawioDiagram
-                    key={`${note.id}-diagram-${index}`}
-                    title={diagram.title}
-                    xml={diagram.xml}
-                  />
-                ))}
-              </article>
+            solutionNotes.map((note) => (
+              <AiSolutionCard
+                key={note.id}
+                note={note}
+                onDelete={onDelete}
+                onUpdateNote={onUpdateNote}
+              />
             ))
           )}
         </div>

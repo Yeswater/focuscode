@@ -2,17 +2,23 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   addArchivedSolutionNote,
+  collectAiSolutionNotes,
   collectArchivedSolutionNotes,
   createArchivedSolutionNote,
   normalizeArchivedNotes,
+  normalizeSolutionAssets,
   removeArchivedSolutionNote,
   solutionNoteStorageKeys,
+  updateArchivedSolutionNote,
 } from "./solution-notes";
 
 const diagram = {
   title: "第 1 步",
   xml: '<?xml version="1.0"?><mxfile><diagram name="x"><mxGraphModel><root><mxCell id="0"/></root></mxGraphModel></diagram></mxfile>',
 };
+
+const pngDataUrl =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+X8iKAAAAAElFTkSuQmCC";
 
 test("normalizeArchivedNotes drops corrupt entries and keeps linked diagrams", () => {
   const normalized = normalizeArchivedNotes({
@@ -101,7 +107,12 @@ test("linked solution notes cover local, LeetCode remote and NowCoder keys", () 
       leetcodeSlug: " two-sum ",
       nowcoderUuid: " nc-uuid ",
     }),
-    ["two-sum", "remote:two-sum", "nowcoder:nc-uuid"],
+    [
+      "leetcode:two-sum",
+      "nowcoder:nc-uuid",
+      "two-sum",
+      "remote:two-sum",
+    ],
   );
   assert.deepEqual(solutionNoteStorageKeys({}), []);
 
@@ -158,5 +169,75 @@ test("linked solution notes cover local, LeetCode remote and NowCoder keys", () 
       }),
     ).filter((note) => note.id === local.id).length,
     1,
+  );
+});
+
+test("solution assets only accept saved png paths and data urls", () => {
+  const valid = {
+    path: "assets/diagram-01-01.png",
+    mimeType: "image/png",
+    dataUrl: pngDataUrl,
+    title: "  哈希表演化  ",
+    diagramIndex: 0,
+    pageIndex: 0,
+  };
+  const normalized = normalizeSolutionAssets([
+    valid,
+    { ...valid, title: "重复路径" },
+    { ...valid, path: "../secret.png" },
+    { ...valid, path: "assets/a.svg" },
+    { ...valid, path: "assets/x.png", dataUrl: "data:image/svg+xml;base64,PHN2Zz4=" },
+    { ...valid, path: "assets/y.png", mimeType: "image/jpeg" },
+    null,
+  ]);
+  assert.equal(normalized.length, 1);
+  assert.equal(normalized[0].title, "哈希表演化");
+  assert.equal(normalized[0].path, "assets/diagram-01-01.png");
+});
+
+test("AI solution notes can be updated with png assets and exclude reflections", () => {
+  const note = createArchivedSolutionNote({
+    topicId: "leetcode:two-sum",
+    kind: "ai",
+    title: "两数之和 · AI 题解",
+    content: "# 思路\n\n![哈希表](assets/diagram-01-01.png)",
+    diagrams: [diagram],
+    assets: [
+      {
+        path: "assets/diagram-01-01.png",
+        mimeType: "image/png",
+        dataUrl: pngDataUrl,
+        title: "哈希表演化",
+        diagramIndex: 0,
+        pageIndex: 0,
+      },
+    ],
+  });
+  assert.equal(note.assets?.length, 1);
+  assert.equal(note.kind, "ai");
+
+  const withNote = addArchivedSolutionNote({}, note);
+  const updated = updateArchivedSolutionNote(withNote, {
+    ...note,
+    content: "# 更新后的题解",
+    assets: [],
+    updatedAt: 1,
+  });
+  assert.equal(updated[note.topicId][0].content, "# 更新后的题解");
+  assert.equal(updated[note.topicId][0].assets?.length, 0);
+  assert.equal(updated[note.topicId][0].createdAt, note.createdAt);
+
+  const reflection = createArchivedSolutionNote({
+    topicId: "leetcode:two-sum",
+    kind: "reflection",
+    title: "复盘",
+    content: "先保存 next",
+  });
+  const combined = {
+    [note.topicId]: [reflection, note],
+  };
+  assert.deepEqual(
+    collectAiSolutionNotes(combined, [note.topicId]).map((item) => item.id),
+    [note.id],
   );
 });

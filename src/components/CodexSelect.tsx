@@ -30,6 +30,7 @@ type CodexSelectProps = {
   disabled?: boolean;
   className?: string;
   menuClassName?: string;
+  menuMinWidth?: number;
   placeholder?: string;
   compact?: boolean;
   searchable?: boolean;
@@ -54,6 +55,7 @@ export function CodexSelect({
   disabled = false,
   className = "",
   menuClassName = "",
+  menuMinWidth,
   placeholder = "请选择",
   compact = false,
   searchable,
@@ -103,7 +105,7 @@ export function CodexSelect({
     const rect = trigger.getBoundingClientRect();
     const viewportPadding = 8;
     const gap = 6;
-    const minimumWidth = hasDescription ? 250 : 176;
+    const minimumWidth = menuMinWidth ?? (hasDescription ? 250 : 176);
     const width = Math.min(
       Math.max(rect.width, minimumWidth),
       window.innerWidth - viewportPadding * 2,

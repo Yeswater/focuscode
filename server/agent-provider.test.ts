@@ -4,6 +4,7 @@ import { test } from "node:test";
 import type { AgentModelEvent, AgentModelRequest } from "../src/agent/types";
 import {
   createOpenAiStreamDecoder,
+  fetchProviderModels,
   streamOpenAiCompletion,
 } from "./agent-provider";
 
@@ -113,6 +114,65 @@ test("OpenAI-compatible gateway streams SSE with backend-only credentials", asyn
       events.filter((event) => event.type === "text-delta"),
       [{ type: "text-delta", delta: "你好" }],
     );
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
+test("fetches every provider model with official metadata and backend-only key", async () => {
+  let authorization: string | undefined;
+  let requestedPath = "";
+  const server = createServer((request, response) => {
+    authorization = request.headers.authorization;
+    requestedPath = request.url ?? "";
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({
+        object: "list",
+        data: [
+          {
+            id: "deepseek-flash",
+            name: "DeepSeek-V4.1-Flash",
+            context_window: 1_048_576,
+            max_output_tokens: 393_216,
+            input_modalities: ["text", "image"],
+            output_modalities: ["text"],
+            effort: {
+              supported_levels: ["low", "high", "max"],
+              default_level: "high",
+            },
+          },
+          {
+            id: "deepseek-v4-pro",
+            name: "DeepSeek-V4-Pro",
+            context_window: 1_048_576,
+            input_modalities: ["text"],
+          },
+        ],
+      }),
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const models = await fetchProviderModels({
+      provider: "deepseek",
+      baseUrl: `http://127.0.0.1:${address.port}/v1`,
+      apiKey: "secret-value",
+    });
+    assert.equal(requestedPath, "/v1/models");
+    assert.equal(authorization, "Bearer secret-value");
+    assert.deepEqual(
+      models.map((model) => model.id),
+      ["deepseek-flash", "deepseek-v4-pro"],
+    );
+    assert.equal(models[0].supportsVision, true);
+    assert.equal(models[0].supportsTools, true);
+    assert.equal(models[1].supportsVision, false);
+    assert.equal(models[1].supportsTools, true);
   } finally {
     await new Promise<void>((resolve, reject) =>
       server.close((error) => (error ? reject(error) : resolve())),

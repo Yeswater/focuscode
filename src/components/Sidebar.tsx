@@ -30,23 +30,25 @@ export function Sidebar({
   onOpenLearningSettings,
   onOpenAccountSettings,
 }: SidebarProps) {
-  const primaryAccount = leetcodeAccount.connected
-    ? {
-        username: leetcodeAccount.username ?? "LeetCode 用户",
-        avatar: leetcodeAccount.avatar,
-        platform: "LeetCode",
-        isMember: leetcodeAccount.isPremium,
-      }
-    : nowCoderAccount.connected
-      ? {
-          username: nowCoderAccount.username ?? "牛客用户",
-          avatar: nowCoderAccount.avatar,
-          platform: "牛客",
-          isMember: nowCoderAccount.isMember,
-        }
-      : null;
-  const username = primaryAccount?.username ?? "学习者";
-  const avatarInitial = username.trim().charAt(0).toUpperCase() || "L";
+  const accounts = [
+    {
+      key: "leetcode",
+      platform: "LeetCode",
+      connected: leetcodeAccount.connected,
+      username: leetcodeAccount.username ?? "LeetCode 用户",
+      avatar: leetcodeAccount.avatar,
+      isMember: leetcodeAccount.isPremium,
+    },
+    {
+      key: "nowcoder",
+      platform: "牛客",
+      connected: nowCoderAccount.connected,
+      username: nowCoderAccount.username ?? "牛客用户",
+      avatar: nowCoderAccount.avatar,
+      isMember: nowCoderAccount.isMember,
+    },
+  ];
+  const connectedAccounts = accounts.filter((account) => account.connected);
 
   return (
     <>
@@ -141,57 +143,84 @@ export function Sidebar({
         )}
 
         <div className="sidebar-account-slot">
-          {primaryAccount ? (
+          {collapsed ? (
             <button
-              className={`sidebar-profile ${
-                collapsed ? "is-collapsed" : ""
-              }`}
-              type="button"
-              onClick={onOpenAccountSettings}
-              aria-label={`${username}，${primaryAccount.platform} 已登录，打开设置`}
-              title={`${username} · ${primaryAccount.platform} 已登录`}
-            >
-              <span className="account-avatar sidebar-avatar" aria-hidden="true">
-                <span>{avatarInitial}</span>
-                {primaryAccount.avatar && (
-                  <img
-                    key={primaryAccount.avatar}
-                    src={primaryAccount.avatar}
-                    alt=""
-                    onError={(event) => {
-                      event.currentTarget.style.display = "none";
-                    }}
-                  />
-                )}
-                <i className="account-online-dot" />
-              </span>
-              {!collapsed && (
-                <span className="sidebar-profile-copy">
-                  <strong>{username}</strong>
-                  <small>
-                    {primaryAccount.platform} 已登录
-                    {primaryAccount.isMember ? " · 会员" : ""}
-                  </small>
-                </span>
-              )}
-              {!collapsed && (
-                <span className="sidebar-profile-gear" aria-hidden="true">
-                  <Icon name="settings" size={15} />
-                </span>
-              )}
-            </button>
-          ) : (
-            <button
-              className={`sidebar-settings-button ${
-                collapsed ? "is-collapsed" : ""
-              }`}
+              className="sidebar-settings-button is-collapsed"
               type="button"
               onClick={onOpenAccountSettings}
               aria-label="账号与设置"
-              title="账号与设置 (⌘,)"
+              title={
+                connectedAccounts.length > 0
+                  ? `已连接 ${connectedAccounts
+                      .map((account) => account.platform)
+                      .join("、")}`
+                  : "账号与设置"
+              }
             >
-              <Icon name="user" size={17} />
-              {!collapsed && <span>账号与设置</span>}
+              <span className="sidebar-collapsed-account" aria-hidden="true">
+                <Icon name="user" size={17} />
+                <i
+                  className={`sidebar-account-dot ${
+                    connectedAccounts.length > 0 ? "is-online" : ""
+                  }`}
+                />
+              </span>
+            </button>
+          ) : (
+            <button
+              className="sidebar-accounts"
+              type="button"
+              onClick={onOpenAccountSettings}
+              aria-label="账号与设置"
+              title="管理 LeetCode 与牛客账号 (⌘,)"
+            >
+              <span className="sidebar-accounts-head">
+                <span>平台账号</span>
+                <span className="sidebar-accounts-gear" aria-hidden="true">
+                  <Icon name="settings" size={14} />
+                </span>
+              </span>
+              {accounts.map((account) => (
+                <span
+                  className={`sidebar-account-row ${
+                    account.connected ? "is-connected" : ""
+                  }`}
+                  key={account.key}
+                >
+                  <span
+                    className={`account-avatar sidebar-avatar sidebar-platform-avatar is-${account.key}`}
+                    aria-hidden="true"
+                  >
+                    <Icon
+                      name={account.key === "leetcode" ? "leetcode" : "nowcoder"}
+                      size={15}
+                    />
+                    {account.avatar && (
+                      <img
+                        key={account.avatar}
+                        src={account.avatar}
+                        alt=""
+                        onError={(event) => {
+                          event.currentTarget.style.display = "none";
+                        }}
+                      />
+                    )}
+                    {account.connected && <i className="account-online-dot" />}
+                  </span>
+                  <span className="sidebar-account-copy">
+                    <strong>
+                      {account.connected
+                        ? account.username
+                        : `${account.platform} 未连接`}
+                    </strong>
+                    <small>
+                      {account.connected
+                        ? `已登录${account.isMember ? " · 会员" : ""}`
+                        : "点击前往设置连接"}
+                    </small>
+                  </span>
+                </span>
+              ))}
             </button>
           )}
         </div>

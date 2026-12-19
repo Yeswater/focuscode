@@ -32,11 +32,11 @@ LeetCode CN 的 `problemsetQuestionList.questions.topicTags` 返回类型是 `Co
 
 首期已落地的刷题闭环：
 
-- **独立入口**：LeetCode 与牛客均拆为左侧一级导航；「讲解工坊」仅保留本地视频脚本与 1080p MP4 渲染，不再混排外部平台连接。
+- **入口收敛**：LeetCode 与牛客统一收进「题库」并按题源切换；原独立 Hot 200 与「讲解工坊」页面已移除，视频能力进入题目工作区的「资料 · 笔记」抽屉。
 - **全量题库**：`problemsetQuestionList` 分页 `limit=50, skip`，可连续浏览 4531 题至末页（末页 31 题）；支持服务端关键词搜索、7 个分类（全部/算法/数据库/Shell/多线程/JavaScript/Pandas）、难度、登录后状态筛选与四种排序；筛选条件与页码会记住。
 - **接口选型修正**：线上复测发现 `problemsetQuestionListV2` 当前会忽略 `categorySlug`，且匿名带 `searchKeyword` 会返回「请先注册/登录」；CN 的 V1 `problemsetQuestionList` 则准确支持分类（全部 4531 / 算法 4004 / 数据库 323 / Shell 4 / 多线程 9 / JavaScript 67 / Pandas 338）、匿名搜索、难度、排序与完整分页，并直接返回 `acRate`、`isFavor`、`paidOnly`、`status`。因此首期列表统一使用 V1，`acRate` 从 0–1 归一为百分比展示。
 - **每日一题与真实进度**：`questionOfTodayV2` 每日一题卡片；登录后展示已解总数、Easy/Medium/Hard、连胜、`totalActiveDays`；`dailyCheckin` 支持每日打卡；`userProgressQuestionList` 同步已通过/尝试过的全部 slug，列表行与 Hot 200 共用这一状态集合。
-- **Hot 200 联动**：Hot 200 每一行增加「LeetCode 刷题」按钮、`LC 已过 / LC 尝试` 标记与登录后的「平台已过」筛选；LeetCode 列表反标 `Hot 200 #rank`，点击行列可进入同一工作区。
+- **Hot 200 联动**：Hot 200 现在是 LeetCode 题库中的「Hot 200 题单」筛选项；支持关键词、难度、平台完成状态、排序与本地分页，行内保留 `Hot 200 #rank` 标记，点击后进入按规范题目身份复用的 LeetCode 工作区。
 - **工作区**：富文本题面（HTML 消毒后渲染，保留代码块、表格、图片、提示）、自动截取第一组样例输入、Java 语法高亮与补全、字号调节与 `⌘±` / `⌘0`、编辑区放大、草稿按 slug 持久化、`⌘↵` 运行、30 次 / 800ms 判题轮询、`⌘J` 折叠控制台（默认收起）、收藏/取消收藏到 LeetCode 默认收藏夹、题解/原题外链；`paidOnly` 题目只显示会员标记，不读取付费内容。
 - **匿名可用**：桌面端无会话时通过原生层匿名请求公开题单与公开题面；浏览器代理的 `/api/leetcode/graphql` 同样允许匿名公开查询；提交、打卡、收藏仍要求登录。
 

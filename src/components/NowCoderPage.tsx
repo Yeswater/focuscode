@@ -6,7 +6,7 @@ import {
 } from "../lib/persistent-value";
 import { useSessionQuery } from "../lib/query-cache";
 import {
-  collectArchivedSolutionNotes,
+  collectAiSolutionNotes,
   solutionNoteStorageKeys,
 } from "../lib/solution-notes";
 import {
@@ -25,7 +25,7 @@ import {
   type NowCoderQuestionPage,
   type NowCoderTopic,
 } from "../lib/nowcoder-client";
-import type { AppSnapshot } from "../types";
+import type { AppSnapshot, ArchivedSolutionNote } from "../types";
 import { CodexSelect } from "./CodexSelect";
 import { Icon } from "./Icon";
 import { LinkedSolutionButton } from "./LinkedSolutionButton";
@@ -36,13 +36,14 @@ type NowCoderPageProps = {
   loginBusy: boolean;
   restoreBusy: boolean;
   loginMessage: string | null;
-  archivedNotes: AppSnapshot["archivedNotes"];
+  archivedNotes: AppSnapshot["notes"];
   onOpenProblem: (target: NowCoderProblemTarget) => void;
   onLogin: () => void;
   onRestore: () => void;
   onCancelLogin: () => void;
   onLogout: () => void | Promise<void>;
   onDeleteArchivedNote?: (topicId: string, noteId: string) => void;
+  onUpdateArchivedNote?: (note: ArchivedSolutionNote) => void;
 };
 
 type DifficultyFilter = "" | "1" | "2" | "3" | "4" | "5";
@@ -86,6 +87,7 @@ export function NowCoderPage({
   onCancelLogin,
   onLogout,
   onDeleteArchivedNote,
+  onUpdateArchivedNote,
 }: NowCoderPageProps) {
   const [selectedTopicId, setSelectedTopicId, selectedTopicSetting] =
     usePersistentValue<number | null>(
@@ -282,7 +284,7 @@ export function NowCoderPage({
     const noteKeys = solutionNoteStorageKeys({
       nowcoderUuid: question.uuid,
     });
-    const linkedNotes = collectArchivedSolutionNotes(
+    const linkedNotes = collectAiSolutionNotes(
       archivedNotes,
       noteKeys,
     );
@@ -708,7 +710,7 @@ export function NowCoderPage({
       {solutionTarget && (
         <SolutionNotesModal
           topic={{ title: solutionTarget.title }}
-          notes={collectArchivedSolutionNotes(
+          notes={collectAiSolutionNotes(
             archivedNotes,
             solutionTarget.keys,
           )}
@@ -717,6 +719,7 @@ export function NowCoderPage({
               ? (note) => onDeleteArchivedNote(note.topicId, note.id)
               : undefined
           }
+          onUpdateNote={onUpdateArchivedNote}
           onClose={() => setSolutionTarget(null)}
         />
       )}

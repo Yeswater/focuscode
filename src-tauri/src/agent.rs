@@ -15,6 +15,11 @@ const KEYRING_ACCOUNT: &str = "default";
 const DEEPSEEK_BASE_URL: &str = "https://api.deepseek.com";
 const DEEPSEEK_DEFAULT_MODEL: &str = "deepseek-flash";
 const DEEPSEEK_PRO_MODEL: &str = "deepseek-v4-pro";
+const DEEPSEEK_OFFICIAL_NAME_FLASH: &str = "DeepSeek-V4.1-Flash";
+const DEEPSEEK_OFFICIAL_NAME_PRO: &str = "DeepSeek-V4-Pro";
+const DEEPSEEK_CONTEXT_WINDOW: u64 = 1_048_576;
+const DEEPSEEK_MAX_OUTPUT_TOKENS: u64 = 393_216;
+const MAX_AGENT_MODELS: usize = 200;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -140,6 +145,39 @@ pub struct AgentConfigView {
     model: String,
     has_api_key: bool,
     configured: bool,
+    models: Vec<AgentModelOption>,
+    models_synced_at: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AgentModelOption {
+    id: String,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_window: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_output_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    input_modalities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    output_modalities: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supports_vision: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supports_tools: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supports_reasoning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    effort_levels: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    default_effort: Option<String>,
+    #[serde(default = "default_model_source")]
+    source: String,
+}
+
+fn default_model_source() -> String {
+    "manual".into()
 }
 
 #[derive(Debug, Deserialize)]
@@ -161,6 +199,10 @@ struct StoredAgentConfig {
     provider: Option<String>,
     base_url: String,
     model: String,
+    #[serde(default)]
+    models: Vec<AgentModelOption>,
+    #[serde(default)]
+    models_synced_at: Option<u64>,
 }
 
 fn default_stored_version() -> u32 {
@@ -228,6 +270,327 @@ fn normalize_model(raw: &str) -> Result<String, String> {
     Ok(model.to_string())
 }
 
+fn deepseek_preset_model(model: &str) -> Option<AgentModelOption> {
+    match model {
+        DEEPSEEK_DEFAULT_MODEL => Some(AgentModelOption {
+            id: DEEPSEEK_DEFAULT_MODEL.into(),
+            name: DEEPSEEK_OFFICIAL_NAME_FLASH.into(),
+            context_window: Some(DEEPSEEK_CONTEXT_WINDOW),
+            max_output_tokens: Some(DEEPSEEK_MAX_OUTPUT_TOKENS),
+            input_modalities: vec!["text".into(), "image".into()],
+            output_modalities: vec!["text".into()],
+            supports_vision: Some(true),
+            supports_tools: Some(true),
+            supports_reasoning: Some(true),
+            effort_levels: vec!["low".into(), "high".into(), "max".into()],
+            default_effort: Some("high".into()),
+            source: "official".into(),
+        }),
+        DEEPSEEK_PRO_MODEL => Some(AgentModelOption {
+            id: DEEPSEEK_PRO_MODEL.into(),
+            name: DEEPSEEK_OFFICIAL_NAME_PRO.into(),
+            context_window: Some(DEEPSEEK_CONTEXT_WINDOW),
+            max_output_tokens: Some(DEEPSEEK_MAX_OUTPUT_TOKENS),
+            input_modalities: vec!["text".into()],
+            output_modalities: vec!["text".into()],
+            supports_vision: Some(false),
+            supports_tools: Some(true),
+            supports_reasoning: Some(true),
+            effort_levels: vec!["low".into(), "high".into(), "max".into()],
+            default_effort: Some("high".into()),
+            source: "official".into(),
+        }),
+        _ => None,
+    }
+}
+
+fn deepseek_preset_models() -> Vec<AgentModelOption> {
+    [DEEPSEEK_DEFAULT_MODEL, DEEPSEEK_PRO_MODEL]
+        .iter()
+        .filter_map(|id| deepseek_preset_model(id))
+        .collect()
+}
+
+fn manual_model_option(id: &str) -> AgentModelOption {
+    AgentModelOption {
+        id: id.to_string(),
+        name: id.to_string(),
+        context_window: None,
+        max_output_tokens: None,
+        input_modalities: Vec::new(),
+        output_modalities: Vec::new(),
+        supports_vision: None,
+        supports_tools: None,
+        supports_reasoning: None,
+        effort_levels: Vec::new(),
+        default_effort: None,
+        source: "manual".into(),
+    }
+}
+
+fn merge_model_metadata(mut model: AgentModelOption, provider: &str) -> AgentModelOption {
+    if provider != "deepseek" {
+        return model;
+    }
+    let Some(preset) = deepseek_preset_model(&model.id) else {
+        return model;
+    };
+    if model.name.trim().is_empty() || model.name == model.id {
+        model.name = preset.name;
+    }
+    if model.context_window.is_none() {
+        model.context_window = preset.context_window;
+    }
+    if model.max_output_tokens.is_none() {
+        model.max_output_tokens = preset.max_output_tokens;
+    }
+    if model.input_modalities.is_empty() {
+        model.input_modalities = preset.input_modalities;
+    }
+    if model.output_modalities.is_empty() {
+        model.output_modalities = preset.output_modalities;
+    }
+    if model.supports_vision.is_none() {
+        model.supports_vision = preset.supports_vision;
+    }
+    if model.supports_tools.is_none() {
+        model.supports_tools = preset.supports_tools;
+    }
+    if model.supports_reasoning.is_none() {
+        model.supports_reasoning = preset.supports_reasoning;
+    }
+    if model.effort_levels.is_empty() {
+        model.effort_levels = preset.effort_levels;
+    }
+    if model.default_effort.is_none() {
+        model.default_effort = preset.default_effort;
+    }
+    model
+}
+
+fn ensure_model_catalog(
+    provider: &str,
+    models: Vec<AgentModelOption>,
+    current_model: &str,
+) -> Vec<AgentModelOption> {
+    let mut seen = HashSet::new();
+    let mut catalog: Vec<AgentModelOption> = models
+        .into_iter()
+        .map(|model| merge_model_metadata(model, provider))
+        .filter(|model| !model.id.trim().is_empty() && seen.insert(model.id.clone()))
+        .take(MAX_AGENT_MODELS)
+        .collect();
+    if catalog.is_empty() && provider == "deepseek" {
+        catalog = deepseek_preset_models();
+    }
+    if !current_model.is_empty() && !catalog.iter().any(|model| model.id == current_model) {
+        catalog.insert(0, manual_model_option(current_model));
+    }
+    catalog
+}
+
+fn first_field<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().find_map(|key| value.get(*key))
+}
+
+fn json_string(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(ToString::to_string)
+}
+
+fn json_u64(value: Option<&Value>) -> Option<u64> {
+    value.and_then(Value::as_u64).filter(|value| *value > 0)
+}
+
+fn json_bool(value: Option<&Value>) -> Option<bool> {
+    value.and_then(Value::as_bool)
+}
+
+fn json_string_list(value: Option<&Value>) -> Vec<String> {
+    let mut result: Vec<String> = Vec::new();
+    if let Some(items) = value.and_then(Value::as_array) {
+        for item in items {
+            let Some(text) = item.as_str().map(str::trim).filter(|text| !text.is_empty()) else {
+                continue;
+            };
+            if !result.iter().any(|current| current.as_str() == text) {
+                result.push(text.to_string());
+            }
+        }
+    }
+    result
+}
+
+fn parse_provider_models(payload: &Value, provider: &str) -> Result<Vec<AgentModelOption>, String> {
+    let items = payload
+        .as_array()
+        .or_else(|| first_field(payload, &["data", "models"]).and_then(Value::as_array))
+        .ok_or_else(|| "模型提供方未返回任何可用模型。".to_string())?;
+    let mut seen = HashSet::new();
+    let mut models = Vec::new();
+    for item in items {
+        if let Some(id) = item.as_str().map(str::trim).filter(|id| !id.is_empty()) {
+            let preset = if provider == "deepseek" {
+                deepseek_preset_model(id)
+            } else {
+                None
+            };
+            let mut model = preset.unwrap_or_else(|| manual_model_option(id));
+            model.source = if provider == "deepseek" && model.source == "official" {
+                "official".into()
+            } else {
+                "discovered".into()
+            };
+            if seen.insert(model.id.clone()) {
+                models.push(model);
+                if models.len() >= MAX_AGENT_MODELS {
+                    break;
+                }
+            }
+            continue;
+        }
+        let Some(id) = json_string(item.get("id")).filter(|id| id.chars().count() <= 200) else {
+            continue;
+        };
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let preset = if provider == "deepseek" {
+            deepseek_preset_model(&id)
+        } else {
+            None
+        };
+        let name = json_string(item.get("name"))
+            .or_else(|| preset.as_ref().map(|model| model.name.clone()))
+            .unwrap_or_else(|| id.clone());
+        let context_window = json_u64(first_field(
+            item,
+            &["context_window", "contextWindow", "context_length", "contextLength"],
+        ))
+        .or_else(|| preset.as_ref().and_then(|model| model.context_window));
+        let max_output_tokens = json_u64(first_field(
+            item,
+            &["max_output_tokens", "maxOutputTokens", "max_tokens", "maxTokens"],
+        ))
+        .or_else(|| preset.as_ref().and_then(|model| model.max_output_tokens));
+        let api_input_modalities = json_string_list(
+            first_field(item, &["input_modalities", "inputModalities"])
+                .or_else(|| item.get("modalities").and_then(|value| value.get("input"))),
+        );
+        let mut input_modalities = api_input_modalities.clone();
+        if input_modalities.is_empty() {
+            if let Some(model) = &preset {
+                input_modalities = model.input_modalities.clone();
+            }
+        }
+        let mut output_modalities = json_string_list(
+            first_field(item, &["output_modalities", "outputModalities"])
+                .or_else(|| item.get("modalities").and_then(|value| value.get("output"))),
+        );
+        if output_modalities.is_empty() {
+            if let Some(model) = &preset {
+                output_modalities = model.output_modalities.clone();
+            }
+        }
+        let effort = item.get("effort");
+        let api_effort_levels = json_string_list(
+            effort
+                .and_then(|value| first_field(value, &["supported_levels", "supportedLevels"]))
+                .or_else(|| {
+                    first_field(
+                        item,
+                        &[
+                            "effort_levels",
+                            "effortLevels",
+                            "supported_effort_levels",
+                            "supportedEffortLevels",
+                        ],
+                    )
+                }),
+        );
+        let mut effort_levels = api_effort_levels.clone();
+        if effort_levels.is_empty() {
+            if let Some(model) = &preset {
+                effort_levels = model.effort_levels.clone();
+            }
+        }
+        let default_effort = json_string(
+            effort
+                .and_then(|value| first_field(value, &["default_level", "defaultLevel"]))
+                .or_else(|| first_field(item, &["default_effort", "defaultEffort"])),
+        )
+        .or_else(|| preset.as_ref().and_then(|model| model.default_effort.clone()));
+        let supports_vision = json_bool(first_field(
+            item,
+            &["supports_vision", "supportsVision"],
+        ))
+        .or_else(|| {
+            if api_input_modalities.is_empty() {
+                None
+            } else {
+                Some(
+                    api_input_modalities
+                        .iter()
+                        .any(|modality| modality.eq_ignore_ascii_case("image")),
+                )
+            }
+        })
+        .or_else(|| preset.as_ref().and_then(|model| model.supports_vision));
+        let capabilities = item.get("capabilities");
+        let supports_tools = json_bool(first_field(
+            item,
+            &["supports_tools", "supportsTools"],
+        ))
+        .or_else(|| {
+            capabilities.and_then(|value| {
+                json_bool(first_field(value, &["tool_calls", "toolCalls"]))
+            })
+        })
+        .or_else(|| preset.as_ref().and_then(|model| model.supports_tools));
+        let supports_reasoning = json_bool(first_field(
+            item,
+            &["supports_reasoning", "supportsReasoning"],
+        ))
+        .or_else(|| {
+            if api_effort_levels.is_empty() {
+                None
+            } else {
+                Some(true)
+            }
+        })
+        .or_else(|| preset.as_ref().and_then(|model| model.supports_reasoning));
+        let source = if provider == "deepseek" && preset.is_some() {
+            "official".into()
+        } else {
+            "discovered".into()
+        };
+        models.push(AgentModelOption {
+            id,
+            name,
+            context_window,
+            max_output_tokens,
+            input_modalities,
+            output_modalities,
+            supports_vision,
+            supports_tools,
+            supports_reasoning,
+            effort_levels,
+            default_effort,
+            source,
+        });
+        if models.len() >= MAX_AGENT_MODELS {
+            break;
+        }
+    }
+    if models.is_empty() {
+        return Err("模型提供方未返回任何可用模型。".into());
+    }
+    Ok(models)
+}
+
 fn normalize_provider(raw: Option<&str>) -> Result<&'static str, String> {
     match raw.unwrap_or("custom") {
         "deepseek" => Ok("deepseek"),
@@ -262,7 +625,7 @@ fn resolve_provider_config(
     if provider == "deepseek" {
         return Ok((
             DEEPSEEK_BASE_URL.to_string(),
-            normalize_deepseek_model(model).to_string(),
+            normalize_deepseek_model(model),
         ));
     }
     let base_url = normalize_base_url(base_url.unwrap_or(""))?;
@@ -270,12 +633,19 @@ fn resolve_provider_config(
     Ok((base_url, model))
 }
 
-fn normalize_deepseek_model(raw: Option<&str>) -> &'static str {
-    match raw.map(|model| model.trim().to_ascii_lowercase()).as_deref() {
-        Some(DEEPSEEK_PRO_MODEL) | Some("deepseek-pro") | Some("deepseek-reasoner") => {
-            DEEPSEEK_PRO_MODEL
+fn normalize_deepseek_model(raw: Option<&str>) -> String {
+    let Some(model) = raw.map(str::trim).filter(|model| !model.is_empty()) else {
+        return DEEPSEEK_DEFAULT_MODEL.to_string();
+    };
+    match model.to_ascii_lowercase().as_str() {
+        DEEPSEEK_PRO_MODEL | "deepseek-pro" | "deepseek-reasoner" => {
+            DEEPSEEK_PRO_MODEL.to_string()
         }
-        _ => DEEPSEEK_DEFAULT_MODEL,
+        DEEPSEEK_DEFAULT_MODEL
+        | "deepseek-chat"
+        | "deepseek-v4-flash"
+        | "deepseek-v4-flash-vision-exp" => DEEPSEEK_DEFAULT_MODEL.to_string(),
+        _ => model.to_string(),
     }
 }
 
@@ -298,11 +668,14 @@ fn read_stored_config(app: &AppHandle) -> Result<Option<StoredAgentConfig>, Stri
         Some(&parsed.base_url),
         Some(&parsed.model),
     )?;
+    let models = ensure_model_catalog(&provider, parsed.models, &model);
     Ok(Some(StoredAgentConfig {
-        version: 2,
+        version: 3,
         provider: Some(provider),
         base_url,
         model,
+        models,
+        models_synced_at: parsed.models_synced_at,
     }))
 }
 
@@ -324,13 +697,39 @@ fn view_from_config(
         .unwrap_or_else(|| "deepseek".into());
     let base_url = stored.as_ref().map(|item| item.base_url.clone()).unwrap_or_default();
     let model = stored.as_ref().map(|item| item.model.clone()).unwrap_or_default();
+    let models = ensure_model_catalog(
+        &provider,
+        stored
+            .as_ref()
+            .map(|item| item.models.clone())
+            .unwrap_or_default(),
+        &model,
+    );
+    let models_synced_at = stored.as_ref().and_then(|item| item.models_synced_at);
     AgentConfigView {
         provider,
         configured: has_api_key && !base_url.is_empty() && !model.is_empty(),
         base_url,
         model,
         has_api_key,
+        models,
+        models_synced_at,
     }
+}
+
+fn write_stored_config(path: &std::path::Path, stored: &StoredAgentConfig) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| format!("无法创建配置目录：{error}"))?;
+    }
+    let raw = serde_json::to_string_pretty(stored)
+        .map_err(|error| format!("序列化模型配置失败：{error}"))?;
+    fs::write(path, raw).map_err(|error| format!("保存模型配置失败：{error}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -378,25 +777,82 @@ pub fn agent_save_config(
         .map_err(|error| format!("保存模型凭据失败：{error}"))?;
     }
     let path = config_path(&app)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|error| format!("无法创建配置目录：{error}"))?;
-    }
+    let keep_catalog = previous
+        .as_ref()
+        .map(|stored| stored.provider.as_deref() == Some(provider))
+        .unwrap_or(false)
+        && !clear_api_key;
+    let existing_models = if keep_catalog {
+        previous
+            .as_ref()
+            .map(|stored| stored.models.clone())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let models_synced_at = if keep_catalog {
+        previous.as_ref().and_then(|stored| stored.models_synced_at)
+    } else {
+        None
+    };
+    let models = ensure_model_catalog(provider, existing_models, &model);
     let stored = StoredAgentConfig {
-        version: 2,
+        version: 3,
         provider: Some(provider.to_string()),
         base_url,
         model,
+        models,
+        models_synced_at,
     };
-    let raw = serde_json::to_string_pretty(&stored)
-        .map_err(|error| format!("序列化模型配置失败：{error}"))?;
-    fs::write(&path, raw).map_err(|error| format!("保存模型配置失败：{error}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-    }
+    write_stored_config(&path, &stored)?;
     let has_api_key = read_api_key()?.is_some();
     Ok(view_from_config(Some(stored), has_api_key))
+}
+
+#[tauri::command]
+pub fn agent_discover_models(app: AppHandle) -> Result<AgentConfigView, String> {
+    let stored = read_stored_config(&app)?
+        .ok_or_else(|| "尚未配置模型 Provider。".to_string())?;
+    let api_key = read_api_key()?
+        .ok_or_else(|| "请先保存模型 API Key，再自动获取模型列表。".to_string())?;
+    let provider = stored
+        .provider
+        .clone()
+        .unwrap_or_else(|| "deepseek".into());
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(15))
+        .build()
+        .map_err(|error| format!("创建模型 HTTP 客户端失败：{error}"))?;
+    let response = client
+        .get(format!("{}/models", stored.base_url))
+        .bearer_auth(&api_key)
+        .header("accept", "application/json")
+        .send()
+        .map_err(|_| "连接模型提供方失败，无法获取模型列表。".to_string())?;
+    let status = response.status();
+    let raw = response.text().unwrap_or_default();
+    if !status.is_success() {
+        if status.as_u16() == 401 || status.as_u16() == 403 {
+            return Err("API Key 无效或无权读取模型列表。".into());
+        }
+        return Err(provider_error_message(&raw, status.as_u16()));
+    }
+    let payload: Value = serde_json::from_str(&raw)
+        .map_err(|_| "模型提供方返回的模型列表不是有效 JSON。".to_string())?;
+    let models = parse_provider_models(&payload, &provider)?;
+    let updated = StoredAgentConfig {
+        version: 3,
+        provider: Some(provider),
+        base_url: stored.base_url,
+        model: stored.model,
+        models,
+        models_synced_at: Some(now_millis() as u64),
+    };
+    let path = config_path(&app)?;
+    write_stored_config(&path, &updated)?;
+    let has_api_key = read_api_key()?.is_some();
+    Ok(view_from_config(Some(updated), has_api_key))
 }
 
 #[tauri::command]
@@ -727,6 +1183,12 @@ mod tests {
                 .1,
             DEEPSEEK_PRO_MODEL
         );
+        assert_eq!(
+            resolve_provider_config("deepseek", None, Some("deepseek-next"))
+                .unwrap()
+                .1,
+            "deepseek-next"
+        );
         assert!(normalize_provider(Some("unknown")).is_err());
         assert_eq!(
             infer_provider(None, "https://api.deepseek.com/v1").unwrap(),
@@ -741,6 +1203,41 @@ mod tests {
             "custom"
         );
         assert!(infer_provider(Some("unknown"), "https://api.example.com/v1").is_err());
+    }
+
+    #[test]
+    fn parses_provider_model_metadata_and_keeps_discovered_models() {
+        let payload = json!({
+            "data": [
+                {
+                    "id": "deepseek-flash",
+                    "name": "DeepSeek-V4.1-Flash",
+                    "context_window": 1048576,
+                    "max_output_tokens": 393216,
+                    "input_modalities": ["text", "image"],
+                    "effort": {
+                        "supported_levels": ["low", "high", "max"],
+                        "default_level": "high"
+                    }
+                },
+                {
+                    "id": "deepseek-v5-preview",
+                    "name": "DeepSeek-V5-Preview",
+                    "context_window": 2000000,
+                    "input_modalities": ["text"],
+                    "effort": { "supported_levels": ["high"] }
+                }
+            ]
+        });
+        let models = parse_provider_models(&payload, "deepseek").unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].supports_vision, Some(true));
+        assert_eq!(models[0].supports_tools, Some(true));
+        assert_eq!(models[0].context_window, Some(DEEPSEEK_CONTEXT_WINDOW));
+        assert_eq!(models[0].source, "official");
+        assert_eq!(models[1].id, "deepseek-v5-preview");
+        assert_eq!(models[1].supports_vision, Some(false));
+        assert_eq!(models[1].source, "discovered");
     }
 
     #[test]

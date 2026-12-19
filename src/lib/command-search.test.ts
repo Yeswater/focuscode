@@ -9,6 +9,7 @@ import {
   searchCommands,
   type CommandEntry,
 } from "./command-search";
+import { canonicalProblemIdForTopic } from "./problem-identity";
 
 type SnapshotInput = NonNullable<
   Parameters<typeof buildCommandEntries>[0]["snapshot"]
@@ -55,7 +56,7 @@ test("空查询展示页面与操作入口，不铺开全部题目", () => {
     sections.map((section) => section.id),
     ["page", "action"],
   );
-  assert.ok(sections[0].items.some((item) => item.title === "Hot 200"));
+  assert.ok(sections[0].items.some((item) => item.title === "题库"));
   assert.ok(sections[1].items.some((item) => item.title === "打开设置"));
 });
 
@@ -156,7 +157,19 @@ test("最近练习按时间倒序展示且不出现在带关键词的结果里",
 test("笔记内容可作为题目搜索线索", () => {
   const snapshot: SnapshotInput = {
     ...emptySnapshot,
-    notes: { [topics[0].id]: "我的独特笔记关键词：先查再写" },
+    notes: {
+      [canonicalProblemIdForTopic(topics[0])]: [
+        {
+          id: "note-1",
+          topicId: canonicalProblemIdForTopic(topics[0]),
+          kind: "reflection",
+          title: "复盘笔记",
+          content: "我的独特笔记关键词：先查再写",
+          diagrams: [],
+          createdAt: 1,
+        },
+      ],
+    },
   };
   const titles = topicTitles(build(snapshot), "独特笔记");
   assert.deepEqual(titles, ["两数之和"]);

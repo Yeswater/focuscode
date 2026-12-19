@@ -1,32 +1,34 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { AgentSurface } from "../agent/surface";
-import { getVisualTutorial } from "../data/visualTutorials";
 import { runJavaSolution } from "../lib/java-runner-client";
 import {
   booleanCodec,
-  numberCodec,
   stringCodec,
   usePersistentValue,
 } from "../lib/persistent-value";
 import {
-  collectArchivedSolutionNotes,
-  solutionNoteStorageKeys,
-} from "../lib/solution-notes";
-import { getReviewLabel } from "../lib/training";
+  canonicalProblemIdForTopic,
+  normalizeProblemId,
+} from "../lib/problem-identity";
+import { problemDraftStorageKey, readLegacyDraft } from "../lib/problem-drafts";
+import { isAiSolutionNote } from "../lib/solution-notes";
+import { getReviewLabel, getTopicProgress } from "../lib/training";
+import { useCodeWorkbench } from "../lib/use-code-workbench";
 import type { RunnerCaseResult, RunnerResult } from "../lib/runner";
 import type {
   AppSnapshot,
+  ArchivedSolutionNote,
   Confidence,
   Topic,
   TrainingSession,
   VideoAsset,
 } from "../types";
+import { EditorChrome, RunConsole } from "./CodeWorkbench";
 import { Icon } from "./Icon";
 import { JavaEditor } from "./JavaEditor";
+import { MaterialsDrawer } from "./MaterialsDrawer";
 import { ProblemStatement } from "./ProblemStatement";
 import { SolutionNotesModal } from "./SolutionNotesModal";
-import { VisualTutorialModal } from "./VisualTutorialModal";
-import { VideoLessonModal } from "./VideoLessonModal";
 
 export type TrainingStep = "understand" | "explain" | "code" | "review";
 
@@ -50,10 +52,13 @@ type TrainingWorkspaceProps = {
     note: string;
   }) => void;
   onSaveVideo: (video: VideoAsset) => void;
+  onSaveReflection: (problemId: string, content: string) => void;
   onOpenPatterns: (patternId?: string) => void;
   onNextTopic?: () => void;
+  onSwitchToPlatform?: () => void;
   onAgentSurfaceChange?: (surface: AgentSurface | null) => void;
   onDeleteArchivedNote?: (topicId: string, noteId: string) => void;
+  onUpdateArchivedNote?: (note: ArchivedSolutionNote) => void;
 };
 
 const steps: Array<{
@@ -90,23 +95,7 @@ function safeStringify(value: unknown) {
   return JSON.stringify(value) ?? String(value);
 }
 
-const EDITOR_FONT_STORAGE_KEY = "focuscode.editor.fontSize";
-const EDITOR_DRAFT_STORAGE_PREFIX = "focuscode.editor.draft.";
 const TRAINING_PANEL_STORAGE_KEY = "focuscode.trainingPanel.collapsed";
-const DEFAULT_EDITOR_FONT_SIZE = 13;
-const MIN_EDITOR_FONT_SIZE = 11;
-const MAX_EDITOR_FONT_SIZE = 22;
-
-function clampEditorFontSize(value: number) {
-  return Math.min(
-    MAX_EDITOR_FONT_SIZE,
-    Math.max(MIN_EDITOR_FONT_SIZE, Math.round(value)),
-  );
-}
-
-function editorDraftKey(topicId: string, mode: "practice" | "mock") {
-  return `${EDITOR_DRAFT_STORAGE_PREFIX}${mode}.${topicId}`;
-}
 
 function CaseDetail({ item }: { item: RunnerCaseResult }) {
   return (
@@ -150,23 +139,33 @@ export function TrainingWorkspace({
   onSubmission,
   onComplete,
   onSaveVideo,
+  onSaveReflection,
   onOpenPatterns,
   onNextTopic,
+  onSwitchToPlatform,
   onAgentSurfaceChange,
   onDeleteArchivedNote,
+  onUpdateArchivedNote,
 }: TrainingWorkspaceProps) {
-  const draftStorageKey = editorDraftKey(topic.id, mode);
+  const problemId = canonicalProblemIdForTopic(topic);
+  const draftStorageKey = problemDraftStorageKey(problemId, "java");
+  const legacyDraftKey = `focuscode.editor.draft.${mode}.${topic.id}`;
+  const initialDraft =
+    readLegacyDraft([
+      legacyDraftKey,
+      `focuscode.editor.draft.practice.${topic.id}`,
+    ]) ?? topic.starterCode;
   const editorId = useId();
   const consoleId = useId();
   const [code, setStoredCode] = usePersistentValue(
     "learning",
-    `draft:${draftStorageKey}`,
-    topic.starterCode,
+    draftStorageKey,
+    initialDraft,
     stringCodec(),
     {
       debounceMs: 250,
       legacyLocalStorage: true,
-      legacyKey: draftStorageKey,
+      legacyKey: legacyDraftKey,
     },
   );
   const [step, setStep] = useState<TrainingStep>(initialStep);
@@ -182,35 +181,23 @@ export function TrainingWorkspace({
   const [approachDraft, setApproachDraft] = useState("");
   const [showReference, setShowReference] = useState(mode === "practice");
   const [oralChecked, setOralChecked] = useState(false);
-  const [note, setNote] = useState(snapshot.notes[topic.id] ?? "");
+  const notes = snapshot.notes[problemId] ?? snapshot.notes[topic.id] ?? [];
+  const aiSolutionNotes = notes.filter(isAiSolutionNote);
+  const hasReflection = notes.some((item) => item.kind === "reflection");
+  const reflectionContent =
+    notes.find((item) => item.kind === "reflection")?.content ?? "";
+  const [note, setNote] = useState(reflectionContent);
   const [rating, setRating] = useState<Confidence | null>(null);
   const [completed, setCompleted] = useState(false);
-  const [visualOpen, setVisualOpen] = useState(false);
-  const [videoOpen, setVideoOpen] = useState(false);
-  const [notesOpen, setNotesOpen] = useState(false);
-  const archivedNotes = useMemo(
-    () =>
-      collectArchivedSolutionNotes(
-        snapshot.archivedNotes,
-        solutionNoteStorageKeys({
-          topicId: topic.id,
-          leetcodeSlug: topic.slug,
-        }),
-      ),
-    [snapshot.archivedNotes, topic.id, topic.slug],
-  );
-  const [editorFontSize, setEditorFontSize] = usePersistentValue(
-    "learning",
-    `setting:${EDITOR_FONT_STORAGE_KEY}`,
-    DEFAULT_EDITOR_FONT_SIZE,
-    numberCodec(clampEditorFontSize),
-    {
-      legacyLocalStorage: true,
-      legacyKey: EDITOR_FONT_STORAGE_KEY,
-    },
-  );
-  const [editorMaximized, setEditorMaximized] = useState(false);
+  const [materialsOpen, setMaterialsOpen] = useState(false);
+  const [solutionsOpen, setSolutionsOpen] = useState(false);
   const [consoleOpen, setConsoleOpen] = useState(false);
+  const workbench = useCodeWorkbench({
+    active,
+    containerSelector: ".code-workbench",
+    editorId,
+    onToggleConsole: () => setConsoleOpen((current) => !current),
+  });
   const [trainingPanelCollapsed, setTrainingPanelCollapsed] = usePersistentValue(
     "learning",
     `setting:${TRAINING_PANEL_STORAGE_KEY}`,
@@ -232,6 +219,9 @@ export function TrainingWorkspace({
   useEffect(() => {
     codeRef.current = code;
   }, [code]);
+  useEffect(() => {
+    setNote(reflectionContent);
+  }, [reflectionContent]);
   resultRef.current = result;
   snapshotRef.current = snapshot;
 
@@ -251,7 +241,6 @@ export function TrainingWorkspace({
   const referenceUnlocked = mode === "practice" || mockFinished;
   const stepIndex = steps.findIndex((item) => item.id === step);
   const activeCase = result?.cases[selectedCase];
-  const visualTutorial = getVisualTutorial(topic.id);
 
   useEffect(() => {
     if (paused || completed) return;
@@ -267,69 +256,16 @@ export function TrainingWorkspace({
 
   useEffect(() => {
     if (!active) return;
-    function handleZoomShortcut(event: KeyboardEvent) {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
-      const target = event.target;
-      const insideWorkbench =
-        target instanceof Element && Boolean(target.closest(".code-workbench"));
-      const editorFocused = document.activeElement?.id === editorId;
-      if (!insideWorkbench && !editorFocused) return;
-      if (
-        event.code === "Equal" ||
-        event.code === "NumpadAdd" ||
-        event.key === "=" ||
-        event.key === "+"
-      ) {
-        event.preventDefault();
-        setEditorFontSize((current) =>
-          clampEditorFontSize(current + 1),
-        );
-        return;
-      }
-      if (
-        event.code === "Minus" ||
-        event.code === "NumpadSubtract" ||
-        event.key === "-"
-      ) {
-        event.preventDefault();
-        setEditorFontSize((current) =>
-          clampEditorFontSize(current - 1),
-        );
-        return;
-      }
-      if (
-        event.code === "Digit0" ||
-        event.code === "Numpad0" ||
-        event.key === "0"
-      ) {
-        event.preventDefault();
-        setEditorFontSize(DEFAULT_EDITOR_FONT_SIZE);
-      }
-    }
-    window.addEventListener("keydown", handleZoomShortcut);
-    return () => window.removeEventListener("keydown", handleZoomShortcut);
-  }, [active]);
-
-  useEffect(() => {
-    if (!active) return;
-    function handleWorkspaceShortcut(event: KeyboardEvent) {
+    function handleTrainingPanelShortcut(event: KeyboardEvent) {
       if (
         event.defaultPrevented ||
         event.shiftKey ||
+        event.altKey ||
         document.querySelector('[aria-modal="true"]')
       ) {
         return;
       }
       const key = event.key.toLowerCase();
-      if (
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        (event.code === "KeyJ" || key === "j")
-      ) {
-        event.preventDefault();
-        if (!event.repeat) setConsoleOpen((current) => !current);
-        return;
-      }
       const trainingPanelShortcut = isMac
         ? event.metaKey && event.ctrlKey && !event.altKey
         : event.ctrlKey && event.altKey && !event.metaKey;
@@ -343,8 +279,9 @@ export function TrainingWorkspace({
       }
     }
 
-    window.addEventListener("keydown", handleWorkspaceShortcut);
-    return () => window.removeEventListener("keydown", handleWorkspaceShortcut);
+    window.addEventListener("keydown", handleTrainingPanelShortcut);
+    return () =>
+      window.removeEventListener("keydown", handleTrainingPanelShortcut);
   }, [active]);
 
   useEffect(() => {
@@ -394,7 +331,7 @@ export function TrainingWorkspace({
     setCompleted(true);
     setPaused(true);
     onComplete({
-      topicId: topic.id,
+      topicId: problemId,
       kind: sessionKind,
       passed: Boolean(result?.passed),
       durationSeconds: Math.max(1, seconds),
@@ -414,7 +351,7 @@ export function TrainingWorkspace({
       getProblem: () => ({
         kind: "problem",
         platform: "local",
-        topicId: topic.id,
+        topicId: problemId,
         title: topic.title,
         difficulty: topic.difficulty,
         pattern: topic.pattern,
@@ -442,9 +379,11 @@ export function TrainingWorkspace({
       },
       getHistory: () => {
         const snapshot = snapshotRef.current;
-        const progress = snapshot.progress[topic.id];
+        const progress = getTopicProgress(snapshot, topic);
+        const problemNotes =
+          snapshot.notes[problemId] ?? snapshot.notes[topic.id] ?? [];
         return {
-          progress: progress
+          progress: progress.attempts > 0
             ? {
                 status: progress.status,
                 attempts: progress.attempts,
@@ -454,7 +393,9 @@ export function TrainingWorkspace({
               }
             : null,
           recentSessions: snapshot.sessions
-            .filter((session) => session.topicId === topic.id)
+            .filter(
+              (session) => normalizeProblemId(session.topicId) === problemId,
+            )
             .sort((left, right) => right.completedAt - left.completedAt)
             .slice(0, 5)
             .map((session) => ({
@@ -464,8 +405,12 @@ export function TrainingWorkspace({
               rating: session.rating,
               completedAt: session.completedAt,
             })),
-          needsReview: snapshot.failedReviewIds.includes(topic.id),
-          note: snapshot.notes[topic.id] || null,
+          needsReview: snapshot.failedReviewIds
+            .map(normalizeProblemId)
+            .includes(problemId),
+          note:
+            problemNotes.find((item) => item.kind === "reflection")?.content ??
+            null,
         };
       },
       getReference: (section) => {
@@ -486,7 +431,10 @@ export function TrainingWorkspace({
         return topic.canonicalSolution;
       },
       applyProposal: (proposal) => {
-        if (proposal.topicId && proposal.topicId !== topic.id) {
+        if (
+          proposal.topicId &&
+          normalizeProblemId(proposal.topicId) !== problemId
+        ) {
           return {
             status: "error",
             message: "这份提案属于另一道题，请返回原题后再应用。",
@@ -504,7 +452,10 @@ export function TrainingWorkspace({
         return { status: "applied" };
       },
       undoProposal: (proposal) => {
-        if (proposal.topicId && proposal.topicId !== topic.id) {
+        if (
+          proposal.topicId &&
+          normalizeProblemId(proposal.topicId) !== problemId
+        ) {
           return {
             status: "error",
             message: "这份提案属于另一道题，请返回原题后再撤销。",
@@ -573,38 +524,43 @@ export function TrainingWorkspace({
               </button>
             )}
           </div>
-          {visualTutorial && (mode === "practice" || mockFinished) && (
+          {mode === "practice" && onSwitchToPlatform && (
             <button
-              className="button secondary-button visual-tutorial-button"
+              className="button secondary-button"
               type="button"
-              onClick={() => setVisualOpen(true)}
+              onClick={onSwitchToPlatform}
+              title="在同一个题目标签内切换到 LeetCode 平台模式"
             >
-              <Icon name="patterns" size={16} />
-              图文讲解
-            </button>
-          )}
-          {(mode === "practice" || mockFinished) && (
-            <button
-              className="button secondary-button visual-tutorial-button"
-              type="button"
-              onClick={() => setVideoOpen(true)}
-            >
-              <Icon name="play" size={16} />
-              视频讲解
+              <Icon name="leetcode" size={16} />
+              LeetCode 模式
             </button>
           )}
           {(mode === "practice" || mockFinished) && (
             <button
               className="button secondary-button visual-tutorial-button solution-notes-button"
               type="button"
-              onClick={() => setNotesOpen(true)}
-              title="查看从 AI 会话归档到这道题的解法笔记"
+              onClick={() => setMaterialsOpen(true)}
+              title="查看讲解、图文、视频与笔记"
             >
               <Icon name="note" size={16} />
-              解法笔记
-              {archivedNotes.length > 0 && (
+              资料 · 笔记
+              {hasReflection && (
+                <span className="solution-notes-count">1</span>
+              )}
+            </button>
+          )}
+          {(mode === "practice" || mockFinished) && (
+            <button
+              className="button secondary-button solution-entry-button"
+              type="button"
+              onClick={() => setSolutionsOpen(true)}
+              title="查看 AI 题解（Markdown + PNG 图示）"
+            >
+              <Icon name="spark" size={16} />
+              AI 题解
+              {aiSolutionNotes.length > 0 && (
                 <span className="solution-notes-count">
-                  {archivedNotes.length}
+                  {aiSolutionNotes.length}
                 </span>
               )}
             </button>
@@ -657,88 +613,28 @@ export function TrainingWorkspace({
 
       <div
         className={`practice-layout ${
-          editorMaximized ? "is-editor-maximized" : ""
+          workbench.maximized ? "is-editor-maximized" : ""
         } ${trainingPanelCollapsed ? "is-training-panel-collapsed" : ""}`}
       >
         <section className="code-workbench">
-          <div className="editor-chrome">
-            <div className="window-dots" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </div>
-            <span className="file-tab">
-              <Icon name="code" size={14} />
-              Solution.java
-            </span>
-            <span className="editor-language">Java 21</span>
-            <div className="editor-tools">
-              <div className="editor-zoom" role="group" aria-label="编辑区字号">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setEditorFontSize((current) =>
-                      clampEditorFontSize(current - 1),
-                    )
-                  }
-                  disabled={editorFontSize <= MIN_EDITOR_FONT_SIZE}
-                  aria-label="缩小编辑区字号"
-                  title="缩小字号 (⌘−)"
-                >
-                  A−
-                </button>
-                <button
-                  type="button"
-                  className="editor-zoom-value"
-                  onClick={() => setEditorFontSize(DEFAULT_EDITOR_FONT_SIZE)}
-                  aria-label="重置字号"
-                  title="重置字号 (⌘0)"
-                >
-                  {Math.round((editorFontSize / DEFAULT_EDITOR_FONT_SIZE) * 100)}%
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setEditorFontSize((current) =>
-                      clampEditorFontSize(current + 1),
-                    )
-                  }
-                  disabled={editorFontSize >= MAX_EDITOR_FONT_SIZE}
-                  aria-label="放大编辑区字号"
-                  title="放大字号 (⌘+)"
-                >
-                  A+
-                </button>
-              </div>
-              <button
-                type="button"
-                className={editorMaximized ? "is-active" : ""}
-                onClick={() => setEditorMaximized((current) => !current)}
-                aria-label={editorMaximized ? "还原分栏" : "放大编辑区"}
-                title={editorMaximized ? "还原分栏" : "放大编辑区"}
-              >
-                <Icon
-                  name={editorMaximized ? "minimize" : "maximize"}
-                  size={14}
-                />
-                {editorMaximized ? "还原" : "放大"}
-              </button>
-              <button
-                type="button"
-                className="editor-reset-button"
-                onClick={resetCode}
-              >
-                <Icon name="reset" size={14} />
-                重置
-              </button>
-            </div>
-          </div>
+          <EditorChrome
+            fileLabel="Solution.java"
+            languageLabel="Java 21"
+            fontSize={workbench.fontSize}
+            percent={workbench.percent}
+            onDecreaseFont={workbench.decreaseFont}
+            onIncreaseFont={workbench.increaseFont}
+            onResetFont={workbench.resetFont}
+            maximized={workbench.maximized}
+            onToggleMaximize={workbench.toggleMaximized}
+            onResetCode={resetCode}
+          />
           <JavaEditor
             id={editorId}
             value={code}
             onChange={updateCode}
             onRun={() => void runTests()}
-            fontSize={editorFontSize}
+            fontSize={workbench.fontSize}
             ariaLabel="代码编辑器"
           />
           <div className="editor-actionbar">
@@ -776,109 +672,80 @@ export function TrainingWorkspace({
             </button>
           </div>
 
-          <section
-            className={`run-console ${
-              consoleOpen ? "is-open" : "is-collapsed"
-            }`}
-            aria-live="polite"
+          <RunConsole
+            id={consoleId}
+            label="TEST CONSOLE"
+            open={consoleOpen}
+            onToggle={() => setConsoleOpen((current) => !current)}
+            badge={
+              result ? (
+                <div className="console-summary">
+                  <span
+                    className={`result-badge ${
+                      result.passed ? "is-pass" : "is-fail"
+                    }`}
+                  >
+                    <Icon
+                      name={result.passed ? "check" : "close"}
+                      size={14}
+                    />
+                    {result.passed
+                      ? "全部通过"
+                      : `${result.passedCount}/${result.totalCount} 通过`}
+                  </span>
+                  <small>{result.durationMs} ms</small>
+                </div>
+              ) : null
+            }
           >
-            <header className="console-head">
-              <button
-                className="console-toggle"
-                type="button"
-                onClick={() => setConsoleOpen((current) => !current)}
-                aria-expanded={consoleOpen}
-                aria-controls={consoleId}
-                title={consoleOpen ? "收起运行结果 (⌘J)" : "展开运行结果 (⌘J)"}
-              >
-                <span
-                  className={`console-chevron ${
-                    consoleOpen ? "is-open" : ""
-                  }`}
-                >
-                  <Icon name="chevron" size={15} />
-                </span>
-                <span className="console-title">
-                  <span className="console-label">TEST CONSOLE</span>
-                  <strong>运行结果</strong>
-                </span>
-              </button>
-              <div className="console-head-meta">
-                {result && (
-                  <div className="console-summary">
-                    <span
-                      className={`result-badge ${
-                        result.passed ? "is-pass" : "is-fail"
-                      }`}
+            {result ? (
+              <>
+                <div className="case-tabs">
+                  {result.cases.map((item, index) => (
+                    <button
+                      type="button"
+                      key={item.index}
+                      className={`${
+                        index === selectedCase ? "is-active" : ""
+                      } ${item.passed ? "is-pass" : "is-fail"}`}
+                      onClick={() => setSelectedCase(index)}
                     >
                       <Icon
-                        name={result.passed ? "check" : "close"}
-                        size={14}
+                        name={item.passed ? "check" : "close"}
+                        size={13}
                       />
-                      {result.passed
-                        ? "全部通过"
-                        : `${result.passedCount}/${result.totalCount} 通过`}
-                    </span>
-                    <small>{result.durationMs} ms</small>
-                  </div>
-                )}
-                <kbd className="console-shortcut">⌘J</kbd>
-              </div>
-            </header>
-            <div
-              className="console-body"
-              id={consoleId}
-              hidden={!consoleOpen}
-            >
-                {result ? (
-                  <>
-                    <div className="case-tabs">
-                      {result.cases.map((item, index) => (
-                        <button
-                          type="button"
-                          key={item.index}
-                          className={`${
-                            index === selectedCase ? "is-active" : ""
-                          } ${item.passed ? "is-pass" : "is-fail"}`}
-                          onClick={() => setSelectedCase(index)}
-                        >
-                          <Icon
-                            name={item.passed ? "check" : "close"}
-                            size={13}
-                          />
-                          {item.label}
-                        </button>
-                      ))}
-                    </div>
-                    {activeCase ? (
-                      <CaseDetail item={activeCase} />
-                    ) : (
-                      <pre className="console-error">{result.output}</pre>
-                    )}
-                    {result.passed && step !== "review" && (
-                      <button
-                        className="pass-next"
-                        type="button"
-                        onClick={() => {
-                          if (mode === "mock") finishMock();
-                          else changeStep("review");
-                        }}
-                      >
-                        用例全部通过，进入复盘
-                        <Icon name="arrow" size={15} />
-                      </button>
-                    )}
-                  </>
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+                {activeCase ? (
+                  <CaseDetail item={activeCase} />
                 ) : (
-                  <div className="console-empty">
-                    <div>
-                      <Icon name="practice" size={21} />
-                    </div>
-                    <p>运行后查看每个用例的输入、期望与实际输出。</p>
-                  </div>
+                  <pre className="console-error">{result.output}</pre>
                 )}
-            </div>
-          </section>
+                {result.passed && step !== "review" && (
+                  <button
+                    className="pass-next"
+                    type="button"
+                    onClick={() => {
+                      if (mode === "mock") finishMock();
+                      else changeStep("review");
+                    }}
+                  >
+                    用例全部通过，进入复盘
+                    <Icon name="arrow" size={15} />
+                  </button>
+                )}
+              </>
+            ) : (
+              <div className="console-empty">
+                <div>
+                  <Icon name="practice" size={21} />
+                </div>
+                <p>运行后查看每个用例的输入、期望与实际输出。</p>
+              </div>
+            )}
+          </RunConsole>
         </section>
 
         <aside
@@ -915,9 +782,12 @@ export function TrainingWorkspace({
             </button>
           </header>
 
+          <div className="training-problem-statement">
+            <ProblemStatement topic={topic} />
+          </div>
+
           {step === "understand" && (
             <div className="interview-content" key="understand">
-              <ProblemStatement topic={topic} />
               <section className="interview-section">
                 <h2>先向面试官确认</h2>
                 <div className="clarify-list">
@@ -970,7 +840,6 @@ export function TrainingWorkspace({
 
           {step === "explain" && (
             <div className="interview-content" key="explain">
-              <ProblemStatement topic={topic} />
               <section className="interview-section">
                 <h2>用 3 句话写下你的方案</h2>
                 <textarea
@@ -1058,7 +927,6 @@ export function TrainingWorkspace({
 
           {step === "code" && (
             <div className="interview-content" key="code">
-              <ProblemStatement topic={topic} />
               {referenceUnlocked ? (
                 <section className="interview-section">
                   <h2>写前检查</h2>
@@ -1099,7 +967,6 @@ export function TrainingWorkspace({
 
           {step === "review" && (
             <div className="interview-content review-content" key="review">
-              <ProblemStatement topic={topic} />
               <div className={`review-result-card ${result?.passed ? "is-pass" : ""}`}>
                 <span className="eyebrow">本次结果</span>
                 <strong>
@@ -1212,30 +1079,34 @@ export function TrainingWorkspace({
           )}
         </aside>
       </div>
-      {visualOpen && visualTutorial && (
-        <VisualTutorialModal
-          tutorial={visualTutorial}
-          onClose={() => setVisualOpen(false)}
+      {materialsOpen && (
+        <MaterialsDrawer
+          problemId={problemId}
+          title={topic.title}
+          topic={topic}
+          notes={notes}
+          video={snapshot.videos[topic.id]}
+          onSaveVideo={onSaveVideo}
+          onSaveReflection={onSaveReflection}
+          aiSolutionCount={aiSolutionNotes.length}
+          onOpenAiSolutions={() => {
+            setMaterialsOpen(false);
+            setSolutionsOpen(true);
+          }}
+          onClose={() => setMaterialsOpen(false)}
         />
       )}
-      {notesOpen && (
+      {solutionsOpen && (
         <SolutionNotesModal
-          topic={topic}
-          notes={archivedNotes}
+          topic={{ title: topic.title }}
+          notes={aiSolutionNotes}
           onDelete={
             onDeleteArchivedNote
               ? (note) => onDeleteArchivedNote(note.topicId, note.id)
               : undefined
           }
-          onClose={() => setNotesOpen(false)}
-        />
-      )}
-      {videoOpen && (
-        <VideoLessonModal
-          topic={topic}
-          video={snapshot.videos[topic.id]}
-          onClose={() => setVideoOpen(false)}
-          onRendered={onSaveVideo}
+          onUpdateNote={onUpdateArchivedNote}
+          onClose={() => setSolutionsOpen(false)}
         />
       )}
     </main>

@@ -9,6 +9,7 @@ type HomeViewProps = {
   recommendation: Recommendation;
   plan: PlanTask[];
   dueTopics: Topic[];
+  solvedCount: number;
   onStartTopic: (
     topicId: string,
     kind: "focused" | "review" | "mock",
@@ -35,6 +36,7 @@ export function HomeView({
   recommendation,
   plan,
   dueTopics,
+  solvedCount,
   onStartTopic,
   onOpenPatterns,
   onOpenGoal,
@@ -150,7 +152,7 @@ export function HomeView({
           <div className="home-focus-stats">
             <div>
               <span>已通过</span>
-              <strong>{snapshot.solvedIds.length} 题</strong>
+              <strong>{solvedCount} 题</strong>
             </div>
             <div>
               <span>到期复习</span>

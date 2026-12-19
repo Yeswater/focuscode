@@ -7,14 +7,16 @@ import {
 } from "react";
 import type {
   AppSnapshot,
+  ArchivedSolutionNote,
   ArchivedSolutionNoteInput,
   Confidence,
   GeneratedStudy,
-  Hot200Status,
   LearningProfile,
+  TopicProgress,
   TrainingSession,
   VideoAsset,
 } from "../types";
+import { hot200Problems } from "../data/hot200";
 import {
   clearArea,
   loadDocument,
@@ -29,8 +31,11 @@ import {
   createArchivedSolutionNote,
   normalizeArchivedNotes,
   removeArchivedSolutionNote,
+  updateArchivedSolutionNote,
+  upsertReflectionNote,
 } from "./solution-notes";
 import { createTopicProgress, getNextReviewAt, getStreak } from "./training";
+import { normalizeProblemId } from "./problem-identity";
 
 const LEARNING_DOCUMENT = "snapshot";
 const GENERATED_DOCUMENT = "generated";
@@ -49,17 +54,13 @@ const defaultProfile: LearningProfile = {
 export function createInitialDurableSnapshot(): DurableSnapshot {
   return {
     submissions: [],
-    solvedIds: [],
-    bookmarks: [],
     notes: {},
-    archivedNotes: {},
     failedReviewIds: [],
     totalFocusSeconds: 0,
     streakDays: 0,
     progress: {},
     sessions: [],
     profile: { ...defaultProfile, focusPatterns: [...defaultProfile.focusPatterns] },
-    hot200Progress: {},
   };
 }
 
@@ -93,55 +94,192 @@ function normalizeProfile(value: Partial<LearningProfile> | undefined) {
   } satisfies LearningProfile;
 }
 
+type LegacySnapshot = Omit<Partial<AppSnapshot>, "notes"> & {
+  solvedIds?: unknown;
+  bookmarks?: unknown;
+  archivedNotes?: unknown;
+  hot200Progress?: Record<string, "todo" | "doing" | "done">;
+  notes?: unknown;
+};
+
+const hot200ProblemByQuestionNumber = new Map(
+  hot200Problems.map((problem) => [problem.questionNumber, problem] as const),
+);
+
+function mergeProgress(
+  current: TopicProgress | undefined,
+  incoming: TopicProgress,
+): TopicProgress {
+  if (!current) return incoming;
+  return {
+    ...current,
+    status:
+      current.status === "mastered" || incoming.status === "mastered"
+        ? "mastered"
+        : current.status === "reviewing" || incoming.status === "reviewing"
+          ? "reviewing"
+          : current.status === "learning" || incoming.status === "learning"
+            ? "learning"
+            : "new",
+    attempts: Math.max(current.attempts, incoming.attempts),
+    passes: Math.max(current.passes, incoming.passes),
+    lastPracticedAt:
+      Math.max(current.lastPracticedAt ?? 0, incoming.lastPracticedAt ?? 0) ||
+      null,
+    lastPassedAt:
+      Math.max(current.lastPassedAt ?? 0, incoming.lastPassedAt ?? 0) || null,
+    nextReviewAt:
+      current.nextReviewAt == null
+        ? incoming.nextReviewAt
+        : incoming.nextReviewAt == null
+          ? current.nextReviewAt
+          : Math.min(current.nextReviewAt, incoming.nextReviewAt),
+    confidence: current.confidence ?? incoming.confidence,
+    oralReady: current.oralReady || incoming.oralReady,
+  };
+}
+
+function migrateNotes(parsed: LegacySnapshot): Record<string, ArchivedSolutionNote[]> {
+  const result: Record<string, ArchivedSolutionNote[]> = {};
+  function append(key: string, notes: ArchivedSolutionNote[]) {
+    const problemId = normalizeProblemId(key);
+    const existing = result[problemId] ?? [];
+    const seen = new Set(existing.map((note) => note.id));
+    result[problemId] = [
+      ...existing,
+      ...notes
+        .filter((note) => !seen.has(note.id))
+        .map((note) => ({ ...note, topicId: problemId })),
+    ].sort((left, right) => right.createdAt - left.createdAt);
+  }
+
+  if (parsed.notes && typeof parsed.notes === "object") {
+    for (const [key, value] of Object.entries(parsed.notes)) {
+      if (Array.isArray(value)) {
+        const normalized = normalizeArchivedNotes({ [key]: value })[key] ?? [];
+        append(key, normalized);
+        continue;
+      }
+      if (typeof value === "string" && value.trim()) {
+        const problemId = normalizeProblemId(key);
+        append(key, [
+          {
+            id: `reflection:${problemId}`,
+            topicId: problemId,
+            kind: "reflection",
+            title: "复盘笔记",
+            content: value.trim(),
+            diagrams: [],
+            createdAt: 0,
+            updatedAt: 0,
+          },
+        ]);
+      }
+    }
+  }
+
+  if (parsed.archivedNotes && typeof parsed.archivedNotes === "object") {
+    const normalized = normalizeArchivedNotes(parsed.archivedNotes);
+    for (const [key, notes] of Object.entries(normalized)) {
+      append(
+        key,
+        notes.map((note) => ({
+          ...note,
+          topicId: normalizeProblemId(key),
+          kind: note.kind ?? "solution",
+        })),
+      );
+    }
+  }
+
+  return result;
+}
+
 export function normalizeDurableSnapshot(
-  parsed: Partial<AppSnapshot>,
+  parsed: LegacySnapshot,
 ): DurableSnapshot {
   const initial = createInitialDurableSnapshot();
   const solvedIds = Array.isArray(parsed.solvedIds) ? parsed.solvedIds : [];
   const failedReviewIds = Array.isArray(parsed.failedReviewIds)
     ? parsed.failedReviewIds
     : [];
-  const progress = { ...(parsed.progress ?? {}) };
+  const progress: Record<string, TopicProgress> = {};
   const now = Date.now();
 
-  for (const topicId of solvedIds) {
-    if (!progress[topicId]) {
-      progress[topicId] = {
-        ...createTopicProgress(),
-        status: "reviewing",
-        attempts: 1,
-        passes: 1,
-        lastPracticedAt: now,
-        lastPassedAt: now,
-        nextReviewAt: now + 3 * 24 * 60 * 60 * 1000,
-      };
-    }
+  function putProgress(rawKey: string, value: TopicProgress) {
+    const key = normalizeProblemId(rawKey);
+    progress[key] = mergeProgress(progress[key], value);
   }
-  for (const topicId of failedReviewIds) {
-    if (!progress[topicId]) {
-      progress[topicId] = {
+
+  for (const [key, value] of Object.entries(parsed.progress ?? {})) {
+    putProgress(key, value);
+  }
+  for (const rawId of solvedIds) {
+    if (typeof rawId !== "string") continue;
+    putProgress(rawId, {
+      ...createTopicProgress(),
+      status: "reviewing",
+      attempts: 1,
+      passes: 1,
+      lastPracticedAt: now,
+      lastPassedAt: now,
+      nextReviewAt: now + 3 * 24 * 60 * 60 * 1000,
+    });
+  }
+  for (const rawId of failedReviewIds) {
+    if (typeof rawId !== "string") continue;
+    putProgress(rawId, {
+      ...createTopicProgress(),
+      status: "learning",
+      attempts: 1,
+      lastPracticedAt: now,
+      nextReviewAt: now,
+    });
+  }
+  if (parsed.hot200Progress && typeof parsed.hot200Progress === "object") {
+    for (const [questionNumber, status] of Object.entries(
+      parsed.hot200Progress,
+    )) {
+      if (status !== "doing" && status !== "done") continue;
+      const problem = hot200ProblemByQuestionNumber.get(Number(questionNumber));
+      if (!problem?.localTopicId) continue;
+      putProgress(problem.localTopicId, {
         ...createTopicProgress(),
-        status: "learning",
+        status: status === "done" ? "reviewing" : "learning",
         attempts: 1,
+        passes: status === "done" ? 1 : 0,
         lastPracticedAt: now,
-        nextReviewAt: now,
-      };
+        lastPassedAt: status === "done" ? now : null,
+        nextReviewAt: status === "done" ? now + 3 * 24 * 60 * 60 * 1000 : now,
+      });
     }
   }
 
   return {
     ...initial,
-    submissions: Array.isArray(parsed.submissions) ? parsed.submissions : [],
-    solvedIds,
-    bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
-    notes: parsed.notes ?? {},
-    archivedNotes: normalizeArchivedNotes(parsed.archivedNotes),
-    failedReviewIds,
+    submissions: Array.isArray(parsed.submissions)
+      ? parsed.submissions.map((submission) => ({
+          ...submission,
+          topicId: normalizeProblemId(submission.topicId),
+        }))
+      : [],
+    notes: migrateNotes(parsed),
+    failedReviewIds: Array.from(
+      new Set(
+        failedReviewIds
+          .filter((id): id is string => typeof id === "string")
+          .map(normalizeProblemId),
+      ),
+    ),
     totalFocusSeconds: Number(parsed.totalFocusSeconds) || 0,
     progress,
-    sessions: Array.isArray(parsed.sessions) ? parsed.sessions : [],
+    sessions: Array.isArray(parsed.sessions)
+      ? parsed.sessions.map((session) => ({
+          ...session,
+          topicId: normalizeProblemId(session.topicId),
+        }))
+      : [],
     profile: normalizeProfile(parsed.profile),
-    hot200Progress: parsed.hot200Progress ?? {},
   };
 }
 
@@ -162,7 +300,7 @@ export function normalizeGeneratedCache(value: unknown): GeneratedCache {
 
 export function normalizeLegacySnapshot(value: unknown): AppSnapshot {
   const parsed =
-    value && typeof value === "object" ? (value as Partial<AppSnapshot>) : {};
+    value && typeof value === "object" ? (value as LegacySnapshot) : {};
   return {
     ...normalizeDurableSnapshot(parsed),
     ...normalizeGeneratedCache(parsed),
@@ -425,8 +563,9 @@ export function useSnapshot() {
     (input: Omit<AppSnapshot["submissions"][number], "id" | "createdAt">) => {
       updateLearning((current) => {
         const now = Date.now();
+        const problemId = normalizeProblemId(input.topicId);
         const previous =
-          current.progress[input.topicId] ?? createTopicProgress();
+          current.progress[problemId] ?? createTopicProgress();
         const nextProgress = {
           ...previous,
           status: input.passed
@@ -443,18 +582,20 @@ export function useSnapshot() {
         const next: DurableSnapshot = {
           ...current,
           submissions: [
-            { ...input, id: crypto.randomUUID(), createdAt: now },
+            {
+              ...input,
+              topicId: problemId,
+              id: crypto.randomUUID(),
+              createdAt: now,
+            },
             ...current.submissions,
           ].slice(0, 100),
-          solvedIds: input.passed
-            ? Array.from(new Set([...current.solvedIds, input.topicId]))
-            : current.solvedIds,
           failedReviewIds: input.passed
-            ? current.failedReviewIds.filter((id) => id !== input.topicId)
-            : Array.from(new Set([...current.failedReviewIds, input.topicId])),
+            ? current.failedReviewIds.filter((id) => id !== problemId)
+            : Array.from(new Set([...current.failedReviewIds, problemId])),
           totalFocusSeconds:
             current.totalFocusSeconds + Math.round(input.durationMs / 1000),
-          progress: { ...current.progress, [input.topicId]: nextProgress },
+          progress: { ...current.progress, [problemId]: nextProgress },
         };
         return { ...next, streakDays: getStreak(next, now) };
       });
@@ -462,49 +603,54 @@ export function useSnapshot() {
     [updateLearning],
   );
 
-  const toggleBookmark = useCallback(
-    (topicId: string) => {
-      updateLearning((current) => ({
-        ...current,
-        bookmarks: current.bookmarks.includes(topicId)
-          ? current.bookmarks.filter((id) => id !== topicId)
-          : [...current.bookmarks, topicId],
-      }));
-    },
-    [updateLearning],
-  );
-
-  const saveNote = useCallback(
-    (topicId: string, note: string) => {
-      updateLearning((current) => ({
-        ...current,
-        notes: { ...current.notes, [topicId]: note },
-      }));
-    },
-    [updateLearning],
-  );
-
   const archiveSolutionNote = useCallback(
     (input: ArchivedSolutionNoteInput) => {
-      const note = createArchivedSolutionNote(input);
+      const problemId = normalizeProblemId(input.topicId);
+      const note = createArchivedSolutionNote({
+        ...input,
+        topicId: problemId,
+        kind: input.kind ?? "ai",
+      });
       updateLearning((current) => ({
         ...current,
-        archivedNotes: addArchivedSolutionNote(current.archivedNotes, note),
+        notes: addArchivedSolutionNote(current.notes, note),
       }));
       return note;
     },
     [updateLearning],
   );
 
-  const deleteArchivedNote = useCallback(
-    (topicId: string, noteId: string) => {
+  const updateArchivedNote = useCallback(
+    (note: ArchivedSolutionNote) => {
+      const problemId = normalizeProblemId(note.topicId);
       updateLearning((current) => ({
         ...current,
-        archivedNotes: removeArchivedSolutionNote(
-          current.archivedNotes,
-          topicId,
-          noteId,
-        ),
+        notes: updateArchivedSolutionNote(current.notes, {
+          ...note,
+          topicId: problemId,
+        }),
+      }));
+    },
+    [updateLearning],
+  );
+
+  const deleteArchivedNote = useCallback(
+    (topicId: string, noteId: string) => {
+      const problemId = normalizeProblemId(topicId);
+      updateLearning((current) => ({
+        ...current,
+        notes: removeArchivedSolutionNote(current.notes, problemId, noteId),
+      }));
+    },
+    [updateLearning],
+  );
+
+  const saveReflectionNote = useCallback(
+    (problemId: string, content: string) => {
+      const key = normalizeProblemId(problemId);
+      updateLearning((current) => ({
+        ...current,
+        notes: upsertReflectionNote(current.notes, key, content),
       }));
     },
     [updateLearning],
@@ -530,34 +676,6 @@ export function useSnapshot() {
     }));
   }, []);
 
-  const markReviewed = useCallback(
-    (topicId: string) => {
-      updateLearning((current) => {
-        const now = Date.now();
-        const previous = current.progress[topicId] ?? createTopicProgress();
-        const next: DurableSnapshot = {
-          ...current,
-          failedReviewIds: current.failedReviewIds.filter((id) => id !== topicId),
-          solvedIds: Array.from(new Set([...current.solvedIds, topicId])),
-          progress: {
-            ...current.progress,
-            [topicId]: {
-              ...previous,
-              status: "mastered",
-              lastPracticedAt: now,
-              lastPassedAt: previous.lastPassedAt ?? now,
-              nextReviewAt: now + 7 * 24 * 60 * 60 * 1000,
-              confidence: "easy",
-              oralReady: true,
-            },
-          },
-        };
-        return { ...next, streakDays: getStreak(next, now) };
-      });
-    },
-    [updateLearning],
-  );
-
   const updateProfile = useCallback(
     (profile: Partial<LearningProfile>) => {
       updateLearning((current) => ({
@@ -579,8 +697,9 @@ export function useSnapshot() {
     }) => {
       updateLearning((current) => {
         const now = Date.now();
+        const problemId = normalizeProblemId(input.topicId);
         const previous =
-          current.progress[input.topicId] ?? createTopicProgress();
+          current.progress[problemId] ?? createTopicProgress();
         const status =
           input.rating === "again"
             ? ("learning" as const)
@@ -593,7 +712,7 @@ export function useSnapshot() {
                 : ("mastered" as const);
         const session: TrainingSession = {
           id: crypto.randomUUID(),
-          topicId: input.topicId,
+          topicId: problemId,
           kind: input.kind,
           passed: input.passed,
           durationSeconds: Math.max(1, input.durationSeconds),
@@ -602,7 +721,12 @@ export function useSnapshot() {
         };
         const notes =
           typeof input.note === "string"
-            ? { ...current.notes, [input.topicId]: input.note }
+            ? upsertReflectionNote(
+                current.notes,
+                problemId,
+                input.note,
+                session.id,
+              )
             : current.notes;
         const next: DurableSnapshot = {
           ...current,
@@ -610,15 +734,12 @@ export function useSnapshot() {
           sessions: [session, ...current.sessions].slice(0, 200),
           totalFocusSeconds:
             current.totalFocusSeconds + session.durationSeconds,
-          solvedIds: input.passed
-            ? Array.from(new Set([...current.solvedIds, input.topicId]))
-            : current.solvedIds,
           failedReviewIds: input.passed
-            ? current.failedReviewIds.filter((id) => id !== input.topicId)
-            : Array.from(new Set([...current.failedReviewIds, input.topicId])),
+            ? current.failedReviewIds.filter((id) => id !== problemId)
+            : Array.from(new Set([...current.failedReviewIds, problemId])),
           progress: {
             ...current.progress,
-            [input.topicId]: {
+            [problemId]: {
               ...previous,
               status,
               lastPracticedAt: now,
@@ -634,19 +755,6 @@ export function useSnapshot() {
         };
         return { ...next, streakDays: getStreak(next, now) };
       });
-    },
-    [updateLearning],
-  );
-
-  const setHot200Status = useCallback(
-    (questionNumber: number, status: Hot200Status) => {
-      updateLearning((current) => ({
-        ...current,
-        hot200Progress: {
-          ...current.hot200Progress,
-          [String(questionNumber)]: status,
-        },
-      }));
     },
     [updateLearning],
   );
@@ -672,15 +780,13 @@ export function useSnapshot() {
     snapshot,
     storage,
     recordSubmission,
-    toggleBookmark,
-    saveNote,
+    saveReflectionNote,
     archiveSolutionNote,
+    updateArchivedNote,
     deleteArchivedNote,
     saveStudy,
     saveVideo,
-    markReviewed,
     updateProfile,
     completeTraining,
-    setHot200Status,
   };
 }

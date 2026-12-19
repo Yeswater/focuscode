@@ -17,10 +17,7 @@ import {
 function snapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
   return {
     submissions: [],
-    solvedIds: [],
-    bookmarks: [],
     notes: {},
-    archivedNotes: {},
     studies: {},
     videos: {},
     failedReviewIds: [],
@@ -28,7 +25,6 @@ function snapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
     streakDays: 0,
     progress: {},
     sessions: [],
-    hot200Progress: {},
     profile: {
       targetDays: 14,
       dailyMinutes: 45,

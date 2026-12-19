@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { downloadDrawio } from "../lib/drawio";
+import {
+  DRAWIO_EDITOR_CSS,
+  DRAWIO_EMBED_CSS,
+  drawioEmbedUrl,
+} from "../lib/drawio-embed";
 import { Icon } from "./Icon";
 
 type DrawioMessage =
@@ -9,37 +14,6 @@ type DrawioMessage =
   | { event: "autosave"; xml?: string }
   | { event: "export"; [key: string]: unknown }
   | { [key: string]: unknown };
-
-const DRAWIO_EMBED_CSS = `
-html, body { overflow: hidden !important; background: #ffffff; }
-.geMenubarContainer, .geSimpleMainMenu, .geToolbarContainer, .geSidebarContainer,
-.geFormatContainer, .geSidebarFooter, .geTabContainer { display: none !important; }
-.geDiagramContainer { background-color: #ffffff !important; top: 0 !important; bottom: 0 !important; }
-.geBackgroundPage { background: #ffffff !important; border: 0 !important; box-shadow: none !important; }
-`;
-
-const DRAWIO_EDITOR_CSS = `
-html, body { overflow: clip !important; }
-body:not(.geDarkMode) .geDiagramContainer { background-color: #f4f5f7; }
-a[href*="github.com/jgraph/drawio"] { display: none !important; }
-`;
-
-function drawioFrameUrl() {
-  const params = new URLSearchParams({
-    embed: "1",
-    proto: "json",
-    spin: "0",
-    libraries: "0",
-    noSaveBtn: "1",
-    noExitBtn: "1",
-    saveAndExit: "0",
-    ui: "simple",
-    lang: "zh",
-    offline: "1",
-    dark: "0",
-  });
-  return `/drawio/index.html?${params.toString()}`;
-}
 
 type EditorLike = {
   editor?: { graph?: Record<string, any> };
@@ -133,7 +107,7 @@ export function DrawioFrame({
     if (!iframe) return;
     let editorUi: EditorLike | null = null;
     let loaded = false;
-    const origin = new URL(drawioFrameUrl(), window.location.href).origin;
+    const origin = new URL(drawioEmbedUrl(), window.location.href).origin;
 
     const send = (action: string, data: Record<string, unknown> = {}) => {
       iframe.contentWindow?.postMessage(
@@ -250,7 +224,7 @@ export function DrawioFrame({
   return (
     <iframe
       ref={iframeRef}
-      src={drawioFrameUrl()}
+      src={drawioEmbedUrl()}
       title="本地 draw.io 图示"
       className={className}
       allow="clipboard-read; clipboard-write"
