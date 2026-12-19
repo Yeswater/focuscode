@@ -1,3 +1,4 @@
+import { summarizeDrawioXml, normalizeDrawioXml } from "../lib/drawio-diagram";
 import type { RunnerResult } from "../lib/runner";
 import { buildAgentDiff } from "./diff";
 import type {
@@ -7,7 +8,6 @@ import type {
 } from "./surface";
 import type {
   AgentDiffLine,
-  AgentSessionMode,
   AgentToolCall,
   AgentToolDefinition,
 } from "./types";
@@ -19,6 +19,7 @@ export const AGENT_TOOL_NAMES = {
   reference: "read_reference_section",
   runSamples: "run_samples",
   proposeChange: "propose_code_change",
+  drawDiagram: "draw_diagram",
 } as const;
 
 export type AgentToolExecution = {
@@ -34,6 +35,10 @@ export type AgentToolExecution = {
   question?: {
     question: string;
     options?: string[];
+  };
+  diagram?: {
+    title: string;
+    xml: string;
   };
   stopTurn?: boolean;
 };
@@ -55,8 +60,32 @@ function objectParameters(
   };
 }
 
+const DRAW_DIAGRAM_RULES = `用本地 draw.io 画一张图并展示在对话里（渲染在用户本机的 draw.io 视图中）。
+只输出mxCell元素，不要输出 <mxfile>、<mxGraphModel>、<root> 或根 cell（id="0" / id="1"），应用会自动补全。
+格式规则（违反会被拒绝）：
+1. 每个图元是一行自闭合的 mxCell，所有 mxCell 平级，不要嵌套。id 唯一，从 "2" 开始。
+2. 形状：<mxCell id="2" value="cur" style="rounded=1;fillColor=#E8F1FA;strokeColor=#2E6FA6;" x="40" y="60" w="120" h="50"/>，x/y 是左上角坐标，w/h 是宽高。
+3. 连线：<mxCell id="9" value="next" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;strokeColor=#6D8379;strokeWidth=2;" source="2" target="3"/>。有 source 或 target 就是连线；连线的文字直接写在自己的 value 里。
+4. 不要写 vertex="1"、edge="1"、parent="1"、<mxGeometry>（会自动补全）。只有放进容器（如 swimlane）时才写 parent="容器id"，此时要写完整的 <mxGeometry x="相对x" y="相对y" width="..." height="..." as="geometry"/> 长格式。
+5. 标签是 HTML：换行写 &lt;br&gt;，加粗写 &lt;b&gt;，小于号/大于号写 &amp;lt; / &amp;gt;，& 写 &amp;。不要写 HTML 注释，不要使用 <mxStyle> 命名样式，直接把完整 style 写在每个 cell 上。
+6. 坐标保持在 x: 0-800、y: 0-600 的页面范围内（页面 1000x700），文字与形状不重叠。每个形状留足空间：中文字符约 15px、英文字符约 8px，再加 24px 内边距。字号 13-15。
+常用样式：
+- 普通节点：rounded=1;whiteSpace=wrap;html=1;arcSize=12;fillColor=#F5F7F5;strokeColor=#8DA096;fontColor=#20332C;fontSize=14;fontFamily=Helvetica;
+- 当前操作/指针节点：rounded=1;whiteSpace=wrap;html=1;arcSize=12;fillColor=#E8F1FA;strokeColor=#2E6FA6;fontColor=#20332C;fontSize=14;
+- 完成/结果节点：rounded=1;whiteSpace=wrap;html=1;arcSize=12;fillColor=#DDF4E9;strokeColor=#16805F;fontColor=#20332C;fontSize=14;
+- 易错/警告节点：rounded=1;whiteSpace=wrap;html=1;arcSize=12;fillColor=#F9E8E4;strokeColor=#B94A3E;fontColor=#20332C;fontSize=14;
+- 纯文字标题/注释：text;html=1;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontColor=#52645C;fontSize=13;
+- 标题文字：text;html=1;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontColor=#13251F;fontSize=20;fontStyle=1;
+- 代码块底色：rounded=1;whiteSpace=wrap;html=1;fillColor=#13251F;strokeColor=#13251F;fontColor=#E8F4EF;fontFamily=Menlo;fontSize=12;align=left;verticalAlign=top;spacing=12;arcSize=8;
+示例（反转链表某一帧，只输出下面这些 mxCell）：
+<mxCell id="title" value="第 1 步：保存 next = cur.next" style="text;html=1;align=left;verticalAlign=middle;strokeColor=none;fillColor=none;fontColor=#13251F;fontSize=20;fontStyle=1;" x="40" y="20" w="520" h="36"/>
+<mxCell id="prev" value="prev&lt;br&gt;&lt;b&gt;null&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=12;fillColor=#F5F7F5;strokeColor=#8DA096;fontColor=#20332C;fontSize=14;" x="60" y="140" w="110" h="60"/>
+<mxCell id="cur" value="cur&lt;br&gt;&lt;b&gt;1&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=12;fillColor=#E8F1FA;strokeColor=#2E6FA6;fontColor=#20332C;fontSize=14;" x="260" y="140" w="110" h="60"/>
+<mxCell id="next" value="next&lt;br&gt;&lt;b&gt;2&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;arcSize=12;fillColor=#DDF4E9;strokeColor=#16805F;fontColor=#20332C;fontSize=14;" x="460" y="140" w="110" h="60"/>
+<mxCell id="edge-cur-next" value="cur.next" style="edgeStyle=orthogonalEdgeStyle;endArrow=block;strokeColor=#6D8379;strokeWidth=2;" source="cur" target="next"/>
+使用时机：用于图文题解、图解算法逐步状态变化（如指针移动、链表节点反转、数组区间收缩、栈/队列变化）。一张图讲清一个核心过程，图元控制在 35 个以内；复杂内容可多次调用生成多张图，标题各不相同。纯文字就能讲清时不必画图。`;
+
 export function agentToolDefinitions(
-  mode: AgentSessionMode,
   context: AgentProblemSnapshot,
 ): AgentToolDefinition[] {
   const definitions: AgentToolDefinition[] = [
@@ -98,11 +127,11 @@ export function agentToolDefinitions(
       ),
     },
   ];
-  if (context.capabilities.localRun && mode === "coach") {
+  if (context.capabilities.localRun) {
     definitions.push({
       name: AGENT_TOOL_NAMES.runSamples,
       description:
-        "用本轮固定的代码版本运行本地全部测试用例，返回真实通过情况和失败用例。只能分析，不会写入提交记录。",
+        "用当前代码版本运行本地全部测试用例，返回真实通过情况和失败用例。只能分析，不会写入提交记录。",
       parameters: objectParameters({}),
     });
   }
@@ -126,11 +155,11 @@ export function agentToolDefinitions(
       ),
     });
   }
-  if (mode === "solution" && context.capabilities.referenceSolution) {
+  if (context.capabilities.referenceSolution) {
     definitions.push({
       name: AGENT_TOOL_NAMES.reference,
       description:
-        "读取当前题的参考思路、复杂度、易错点或完整参考实现。只在用户显式进入题解模式后可用。",
+        "读取当前题的参考思路、复杂度、易错点或完整参考实现。默认先用启发式教练引导；当你判断用户明确要求题解/完整思路/完整代码，或用户已反复卡住并请求直接讲解时调用。不要向用户提及模式切换。",
       parameters: objectParameters(
         {
           section: {
@@ -139,6 +168,26 @@ export function agentToolDefinitions(
           },
         },
         ["section"],
+      ),
+    });
+  }
+  if (context.kind === "problem") {
+    definitions.push({
+      name: AGENT_TOOL_NAMES.drawDiagram,
+      description: DRAW_DIAGRAM_RULES,
+      parameters: objectParameters(
+        {
+          title: {
+            type: "string",
+            description: "图示标题，用一句话说明这张图画的是什么，不超过 40 字",
+          },
+          xml: {
+            type: "string",
+            description:
+              "draw.io 图表 XML：mxCell 元素列表（紧凑写法），不含 mxfile/mxGraphModel/root 包装",
+          },
+        },
+        ["title", "xml"],
       ),
     });
   }
@@ -189,16 +238,15 @@ export async function executeAgentTool(input: {
   call: AgentToolCall;
   context: AgentProblemSnapshot;
   surface: AgentSurface;
-  mode: AgentSessionMode;
   signal: AbortSignal;
 }): Promise<AgentToolExecution> {
-  const { call, context, surface, mode, signal } = input;
-  const available = agentToolDefinitions(mode, context).some(
+  const { call, context, surface, signal } = input;
+  const available = agentToolDefinitions(context).some(
     (tool) => tool.name === call.name,
   );
   if (!available) {
     return {
-      content: `工具 ${call.name} 在当前模式或当前页面不可用。`,
+      content: `工具 ${call.name} 在当前页面不可用。`,
       isError: true,
     };
   }
@@ -313,6 +361,34 @@ export async function executeAgentTool(input: {
         return content
           ? { content: clipAgentText(content, 24000), isError: false }
           : { content: "当前题没有这一部分内容。", isError: true };
+      }
+      case AGENT_TOOL_NAMES.drawDiagram: {
+        const title = typeof args.title === "string" ? args.title.trim() : "";
+        const rawXml = typeof args.xml === "string" ? args.xml : "";
+        if (!title || title.length > 120) {
+          return { content: "draw_diagram 的 title 缺失或过长。", isError: true };
+        }
+        let xml: string;
+        try {
+          xml = normalizeDrawioXml(rawXml, title);
+        } catch (error) {
+          return {
+            content: `图示 XML 无效：${
+              error instanceof Error ? error.message : String(error)
+            }`,
+            isError: true,
+          };
+        }
+        return {
+          content: `图示《${title}》已生成并展示在对话中（${summarizeDrawioXml(
+            xml,
+          )}），用户可在本地 draw.io 中查看、放大、编辑或下载 .drawio。需要修改时，基于下面的完整 XML 重新调用 draw_diagram 输出新版：\n${clipAgentText(
+            xml,
+            12000,
+          )}`,
+          isError: false,
+          diagram: { title, xml },
+        };
       }
       default:
         return { content: `未知工具：${call.name}`, isError: true };

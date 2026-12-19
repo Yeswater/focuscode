@@ -198,6 +198,8 @@ function AppContent() {
     updateProfile,
     completeTraining,
     setHot200Status,
+    archiveSolutionNote,
+    deleteArchivedNote,
   } = useSnapshot();
   const [location, setLocation] = useState<AppLocation>(createInitialLocation);
   const locationRef = useRef(location);
@@ -1057,7 +1059,6 @@ function AppContent() {
     activeAgentSurface
       ? activeAgentSurface
       : fallbackAgentSurface;
-  const agentContextTitle = resolvedAgentSurface.getProblem().title;
 
   return (
     <div
@@ -1190,6 +1191,7 @@ function AppContent() {
             onOpenPatterns={openPatterns}
             onNextTopic={nextTopic}
             onAgentSurfaceChange={setActiveAgentSurface}
+            onDeleteArchivedNote={deleteArchivedNote}
           />
         )}
 
@@ -1219,6 +1221,7 @@ function AppContent() {
               onSaveVideo={saveVideo}
               onOpenPatterns={openPatterns}
               onAgentSurfaceChange={setActiveAgentSurface}
+              onDeleteArchivedNote={deleteArchivedNote}
             />
           ) : (
             <MockSetup
@@ -1248,7 +1251,6 @@ function AppContent() {
           </div>
 
           <AgentPanel
-            contextTitle={agentContextTitle}
             surface={resolvedAgentSurface}
             collapsed={agentCollapsed}
             onToggleCollapsed={() =>
@@ -1257,6 +1259,9 @@ function AppContent() {
             onOpenModelSettings={() => openSettings("agent")}
             onOpenSettings={() => openSettings()}
             onOpenShortcuts={() => setShortcutsOpen(true)}
+            onArchiveNote={(note) => {
+              archiveSolutionNote(note);
+            }}
           />
         </div>
         <StatusBar

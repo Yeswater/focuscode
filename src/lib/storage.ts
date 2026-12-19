@@ -7,6 +7,7 @@ import {
 } from "react";
 import type {
   AppSnapshot,
+  ArchivedSolutionNoteInput,
   Confidence,
   GeneratedStudy,
   Hot200Status,
@@ -23,6 +24,12 @@ import {
   saveDocument,
   subscribePersistenceIssues,
 } from "./persistence";
+import {
+  addArchivedSolutionNote,
+  createArchivedSolutionNote,
+  normalizeArchivedNotes,
+  removeArchivedSolutionNote,
+} from "./solution-notes";
 import { createTopicProgress, getNextReviewAt, getStreak } from "./training";
 
 const LEARNING_DOCUMENT = "snapshot";
@@ -45,6 +52,7 @@ export function createInitialDurableSnapshot(): DurableSnapshot {
     solvedIds: [],
     bookmarks: [],
     notes: {},
+    archivedNotes: {},
     failedReviewIds: [],
     totalFocusSeconds: 0,
     streakDays: 0,
@@ -127,6 +135,7 @@ export function normalizeDurableSnapshot(
     solvedIds,
     bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
     notes: parsed.notes ?? {},
+    archivedNotes: normalizeArchivedNotes(parsed.archivedNotes),
     failedReviewIds,
     totalFocusSeconds: Number(parsed.totalFocusSeconds) || 0,
     progress,
@@ -475,6 +484,32 @@ export function useSnapshot() {
     [updateLearning],
   );
 
+  const archiveSolutionNote = useCallback(
+    (input: ArchivedSolutionNoteInput) => {
+      const note = createArchivedSolutionNote(input);
+      updateLearning((current) => ({
+        ...current,
+        archivedNotes: addArchivedSolutionNote(current.archivedNotes, note),
+      }));
+      return note;
+    },
+    [updateLearning],
+  );
+
+  const deleteArchivedNote = useCallback(
+    (topicId: string, noteId: string) => {
+      updateLearning((current) => ({
+        ...current,
+        archivedNotes: removeArchivedSolutionNote(
+          current.archivedNotes,
+          topicId,
+          noteId,
+        ),
+      }));
+    },
+    [updateLearning],
+  );
+
   const saveStudy = useCallback((study: GeneratedStudy) => {
     setData((current) => ({
       ...current,
@@ -639,6 +674,8 @@ export function useSnapshot() {
     recordSubmission,
     toggleBookmark,
     saveNote,
+    archiveSolutionNote,
+    deleteArchivedNote,
     saveStudy,
     saveVideo,
     markReviewed,

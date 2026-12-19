@@ -20,6 +20,7 @@ function snapshot(overrides: Partial<AppSnapshot> = {}): AppSnapshot {
     solvedIds: [],
     bookmarks: [],
     notes: {},
+    archivedNotes: {},
     studies: {},
     videos: {},
     failedReviewIds: [],
