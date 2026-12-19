@@ -4,7 +4,7 @@
   "version": "0.6.1",
   "type": "module",
   "scripts": {
-    "dev": "vite --host",
+    "dev": "tsx scripts/dev.ts",
     "build": "tsc -b && vite build",
     "proxy": "tsx server/platform.ts",
     "preview": "vite preview --host",
