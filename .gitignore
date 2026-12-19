@@ -6,6 +6,8 @@ exports/
 focuscode-data.json
 *.tsbuildinfo
 .DS_Store
+.idea/
+.openidea/
 .env
 .env.*
 src-tauri/target/
