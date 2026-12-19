@@ -1,5 +1,6 @@
 import type { AppView, LearningProfile } from "../types";
 import type { LeetCodeAccount } from "../lib/leetcode-account";
+import type { NowCoderAccount } from "../lib/nowcoder-account";
 import { Icon, type IconName } from "./Icon";
 
 type SidebarProps = {
@@ -7,6 +8,7 @@ type SidebarProps = {
   collapsed: boolean;
   profile: LearningProfile;
   leetcodeAccount: LeetCodeAccount;
+  nowCoderAccount: NowCoderAccount;
   readiness: number;
   onToggleCollapsed: () => void;
   onNavigate: (view: AppView) => void;
@@ -21,10 +23,11 @@ const navItems: Array<{
   { view: "home", label: "今日计划", icon: "home" },
   { view: "hot200", label: "Hot 200", icon: "hot200" },
   { view: "leetcode", label: "LeetCode", icon: "leetcode" },
+  { view: "nowcoder", label: "牛客", icon: "nowcoder" },
   { view: "practice", label: "限时手撕", icon: "practice" },
   { view: "mock", label: "模拟面试", icon: "mock" },
   { view: "patterns", label: "速查手册", icon: "patterns" },
-  { view: "library", label: "牛客与工坊", icon: "library" },
+  { view: "library", label: "讲解工坊", icon: "library" },
 ];
 
 export function Sidebar({
@@ -32,12 +35,28 @@ export function Sidebar({
   collapsed,
   profile,
   leetcodeAccount,
+  nowCoderAccount,
   readiness,
   onToggleCollapsed,
   onNavigate,
   onOpenGoal,
 }: SidebarProps) {
-  const username = leetcodeAccount.username ?? "LeetCode 用户";
+  const primaryAccount = leetcodeAccount.connected
+    ? {
+        username: leetcodeAccount.username ?? "LeetCode 用户",
+        avatar: leetcodeAccount.avatar,
+        platform: "LeetCode",
+        isMember: leetcodeAccount.isPremium,
+      }
+    : nowCoderAccount.connected
+      ? {
+          username: nowCoderAccount.username ?? "牛客用户",
+          avatar: nowCoderAccount.avatar,
+          platform: "牛客",
+          isMember: nowCoderAccount.isMember,
+        }
+      : null;
+  const username = primaryAccount?.username ?? "学习者";
   const avatarInitial = username.trim().charAt(0).toUpperCase() || "L";
 
   return (
@@ -120,22 +139,22 @@ export function Sidebar({
         )}
 
         <div className="sidebar-account-slot">
-          {leetcodeAccount.connected ? (
+          {primaryAccount ? (
             <button
               className={`sidebar-profile ${
                 collapsed ? "is-collapsed" : ""
               }`}
               type="button"
               onClick={onOpenGoal}
-              aria-label={`${username}，LeetCode 已登录，打开设置`}
-              title={`${username} · LeetCode 已登录`}
+              aria-label={`${username}，${primaryAccount.platform} 已登录，打开设置`}
+              title={`${username} · ${primaryAccount.platform} 已登录`}
             >
               <span className="account-avatar sidebar-avatar" aria-hidden="true">
                 <span>{avatarInitial}</span>
-                {leetcodeAccount.avatar && (
+                {primaryAccount.avatar && (
                   <img
-                    key={leetcodeAccount.avatar}
-                    src={leetcodeAccount.avatar}
+                    key={primaryAccount.avatar}
+                    src={primaryAccount.avatar}
                     alt=""
                     onError={(event) => {
                       event.currentTarget.style.display = "none";
@@ -148,8 +167,8 @@ export function Sidebar({
                 <span className="sidebar-profile-copy">
                   <strong>{username}</strong>
                   <small>
-                    LeetCode 已登录
-                    {leetcodeAccount.isPremium ? " · 会员" : ""}
+                    {primaryAccount.platform} 已登录
+                    {primaryAccount.isMember ? " · 会员" : ""}
                   </small>
                 </span>
               )}
@@ -177,7 +196,7 @@ export function Sidebar({
       </aside>
 
       <nav className="mobile-nav" aria-label="移动端主导航">
-        {navItems.slice(0, 6).map((item) => (
+        {navItems.map((item) => (
           <button
             key={item.view}
             type="button"

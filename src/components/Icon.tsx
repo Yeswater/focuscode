@@ -8,6 +8,7 @@ export type IconName =
   | "library"
   | "hot200"
   | "leetcode"
+  | "nowcoder"
   | "clock"
   | "arrow"
   | "check"
@@ -81,6 +82,12 @@ export function Icon({ name, size = 18, ...props }: IconProps) {
       <>
         <rect x="3" y="4" width="18" height="16" rx="3" />
         <path d="m9.5 9-2.5 3 2.5 3M12.5 15h5" />
+      </>
+    ),
+    nowcoder: (
+      <>
+        <rect x="4" y="4" width="16" height="16" rx="4" />
+        <path d="M8.5 16V8l7 8V8" />
       </>
     ),
     clock: (

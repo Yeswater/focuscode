@@ -275,7 +275,7 @@ export const legacyTopics: Topic[] = [
       "class TreeNode {\n  constructor(val, left = null, right = null) {\n    this.val = val;\n    this.left = left;\n    this.right = right;\n  }\n}\n\nfunction levelOrder(root) {\n  // 队列长度就是当前这一层还有多少个节点。\n}",
     functionName: "levelOrder",
     hint: "每轮循环先固定当前队列长度，只处理这一层的节点，并把孩子放到下一层。",
-    externalUrl: "https://www.nowcoder.com/questionTerminal/04e556cae90e40f9a69ba2ee56a08d9c",
+    externalUrl: "https://www.nowcoder.com/practice/04e556cae90e40f9a69ba2ee56a08d9c",
     canonicalSolution:
       "function levelOrder(root) {\n  if (!root) return [];\n  const queue = [root];\n  let head = 0;\n  const result = [];\n  while (head < queue.length) {\n    const size = queue.length - head;\n    const level = [];\n    for (let i = 0; i < size; i++) {\n      const node = queue[head++];\n      level.push(node.val);\n      if (node.left) queue.push(node.left);\n      if (node.right) queue.push(node.right);\n    }\n    result.push(level);\n  }\n  return result;\n}",
     explanation:

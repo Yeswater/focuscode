@@ -6,6 +6,7 @@ export type AppView =
   | "home"
   | "hot200"
   | "leetcode"
+  | "nowcoder"
   | "practice"
   | "mock"
   | "patterns"

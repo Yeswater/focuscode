@@ -1,6 +1,7 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { patterns } from "../data/patterns";
 import type { LeetCodeAccount } from "../lib/leetcode-account";
+import type { NowCoderAccount } from "../lib/nowcoder-account";
 import { proxyPost } from "../lib/platform";
 import { isTauriRuntime } from "../lib/runtime";
 import type { LearningProfile } from "../types";
@@ -9,14 +10,20 @@ import { Icon } from "./Icon";
 type GoalModalProps = {
   profile: LearningProfile;
   leetcodeAccount: LeetCodeAccount;
+  nowCoderAccount: NowCoderAccount;
   leetcodeLoginBusy: boolean;
   leetcodeLoginMessage: string | null;
+  nowCoderLoginBusy: boolean;
+  nowCoderLoginMessage: string | null;
   onClose: () => void;
   onSave: (profile: Partial<LearningProfile>) => void;
   onRefreshLeetcodeAccount: () => Promise<void>;
   onLoginLeetcode: () => void;
   onCancelLeetcodeLogin: () => void;
   onLogoutLeetcode: () => void;
+  onLoginNowCoder: () => void;
+  onCancelNowCoderLogin: () => void;
+  onLogoutNowCoder: () => void;
 };
 
 const levels: Array<{
@@ -32,14 +39,20 @@ const levels: Array<{
 export function GoalModal({
   profile,
   leetcodeAccount,
+  nowCoderAccount,
   leetcodeLoginBusy,
   leetcodeLoginMessage,
+  nowCoderLoginBusy,
+  nowCoderLoginMessage,
   onClose,
   onSave,
   onRefreshLeetcodeAccount,
   onLoginLeetcode,
   onCancelLeetcodeLogin,
   onLogoutLeetcode,
+  onLoginNowCoder,
+  onCancelNowCoderLogin,
+  onLogoutNowCoder,
 }: GoalModalProps) {
   const [targetDays, setTargetDays] = useState(profile.targetDays);
   const [dailyMinutes, setDailyMinutes] = useState(profile.dailyMinutes);
@@ -51,6 +64,9 @@ export function GoalModal({
   const desktopLoginAvailable = isTauriRuntime();
   const username = leetcodeAccount.username ?? "LeetCode 用户";
   const avatarInitial = username.trim().charAt(0).toUpperCase() || "L";
+  const nowCoderUsername = nowCoderAccount.username ?? "牛客用户";
+  const nowCoderInitial =
+    nowCoderUsername.trim().charAt(0).toUpperCase() || "牛";
   const accountMessage = leetcodeLoginMessage ?? leetcodeAccount.message;
   const accountMessageTone =
     accountMessage &&
@@ -58,6 +74,17 @@ export function GoalModal({
       ? "is-success"
       : accountMessage.startsWith("已退出") ||
           accountMessage.startsWith("浏览器预览")
+        ? "is-neutral"
+        : "");
+  const nowCoderMessage =
+    nowCoderLoginMessage ?? nowCoderAccount.message;
+  const nowCoderMessageTone =
+    nowCoderMessage &&
+    (nowCoderAccount.connected &&
+    !nowCoderMessage.startsWith("暂时无法")
+      ? "is-success"
+      : nowCoderMessage.startsWith("已退出") ||
+          nowCoderMessage.startsWith("浏览器预览")
         ? "is-neutral"
         : "");
 
@@ -121,7 +148,8 @@ export function GoalModal({
         </header>
 
         <div className="goal-form">
-          <section
+          <div className="settings-accounts">
+            <section
             className={`settings-account ${
               leetcodeAccount.connected ? "is-connected" : ""
             }`}
@@ -233,7 +261,107 @@ export function GoalModal({
                 {accountMessage}
               </p>
             )}
-          </section>
+            </section>
+
+            <section
+              className={`settings-account ${
+                nowCoderAccount.connected ? "is-connected" : ""
+              }`}
+              aria-label="牛客账号"
+            >
+              {nowCoderAccount.connected ? (
+                <>
+                  <div className="settings-account-main">
+                    <span className="account-avatar" aria-hidden="true">
+                      <span>{nowCoderInitial}</span>
+                      {nowCoderAccount.avatar && (
+                        <img
+                          key={nowCoderAccount.avatar}
+                          src={nowCoderAccount.avatar}
+                          alt=""
+                          onError={(event) => {
+                            event.currentTarget.style.display = "none";
+                          }}
+                        />
+                      )}
+                    </span>
+                    <div className="settings-account-copy">
+                      <span className="settings-account-label">
+                        牛客账号
+                        {nowCoderAccount.isMember && (
+                          <em className="premium-badge">会员</em>
+                        )}
+                      </span>
+                      <strong>{nowCoderUsername}</strong>
+                      <small>
+                        会话已安全保存在系统凭据库，下次启动自动恢复
+                      </small>
+                    </div>
+                  </div>
+                  <button
+                    className="button secondary-button settings-account-action"
+                    type="button"
+                    disabled={nowCoderLoginBusy}
+                    onClick={onLogoutNowCoder}
+                  >
+                    {nowCoderLoginBusy ? "正在退出..." : "退出登录"}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="settings-account-main">
+                    <span className="settings-account-mark" aria-hidden="true">
+                      <Icon name="nowcoder" size={18} />
+                    </span>
+                    <div className="settings-account-copy">
+                      <strong>连接牛客</strong>
+                      <small>
+                        {desktopLoginAvailable
+                          ? "在官方窗口扫码或短信认证，FocusCode 不接触密码与验证码。"
+                          : "桌面版支持官方窗口登录；浏览器预览可匿名浏览牛客公开题库。"}
+                      </small>
+                    </div>
+                  </div>
+                  {desktopLoginAvailable &&
+                    (nowCoderLoginBusy ? (
+                      <div className="settings-account-pending">
+                        <span>
+                          <i
+                            className="account-spinner"
+                            aria-hidden="true"
+                          />
+                          等待扫码或短信认证
+                        </span>
+                        <button
+                          className="button secondary-button settings-account-action"
+                          type="button"
+                          onClick={onCancelNowCoderLogin}
+                        >
+                          取消
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        className="button primary-button settings-account-action"
+                        type="button"
+                        onClick={onLoginNowCoder}
+                      >
+                        登录牛客
+                      </button>
+                    ))}
+                </>
+              )}
+              {nowCoderMessage && (
+                <p
+                  className={`settings-account-message ${
+                    nowCoderMessageTone ?? ""
+                  }`}
+                >
+                  {nowCoderMessage}
+                </p>
+              )}
+            </section>
+          </div>
 
           <fieldset>
             <legend>距离目标面试还有</legend>
@@ -316,7 +444,7 @@ export function GoalModal({
         </div>
 
         <footer className="modal-foot">
-          <p>训练偏好保存在本机；LeetCode 会话保存在系统凭据库。</p>
+          <p>训练偏好保存在本机；LeetCode 与牛客会话保存在系统凭据库。</p>
           <button className="button primary-button" type="button" onClick={save}>
             保存训练目标
             <Icon name="arrow" size={16} />

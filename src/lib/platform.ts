@@ -12,6 +12,22 @@ export async function proxyGet<T>(pathname: string): Promise<T> {
   return payload as T;
 }
 
+export async function proxyGetText(pathname: string): Promise<string> {
+  const response = await fetch(`${API_BASE}${pathname}`);
+  const text = await response.text();
+  if (!response.ok) {
+    let message = `平台代理请求失败（HTTP ${response.status}）`;
+    try {
+      const payload = JSON.parse(text) as { error?: string };
+      if (payload.error) message = payload.error;
+    } catch {
+      // Non-JSON error bodies fall back to the HTTP status message.
+    }
+    throw new Error(message);
+  }
+  return text;
+}
+
 export async function proxyPost<T>(
   pathname: string,
   body: unknown,
