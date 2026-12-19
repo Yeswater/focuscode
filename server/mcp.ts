@@ -7,8 +7,7 @@ import { topics } from "../src/data/topics";
 import { createStudy } from "../src/lib/study";
 import { getSubmissionResult, runOnPlatform } from "../src/lib/leetcode-client";
 import { readStore, writeStore } from "./store";
-import { readLocalCredential, readNowCoderCredential } from "./local-credential";
-import { getQuickJudgeUrl } from "../src/lib/nowcoder-client";
+import { readLocalCredential } from "./local-credential";
 import { renderStudyVideo } from "./video-renderer";
 
 const server = new McpServer({
@@ -215,32 +214,6 @@ server.registerTool(
     store.submissions = store.submissions.slice(0, 100);
     await writeStore(store);
     return { content: [{ type: "text", text: "答案已保存。" }] };
-  },
-);
-
-server.registerTool(
-  "get_nowcoder_judge_link",
-  {
-    title: "获取牛客判题链接",
-    description: "使用本机已保存的牛客企业 API 凭据，调用官方免登录判题链接接口；不抓取题库内容。",
-    inputSchema: {
-      paperId: z.string(),
-      userKey: z.string(),
-    },
-  },
-  async ({ paperId, userKey }) => {
-    try {
-      const credential = await readNowCoderCredential();
-      const result = await getQuickJudgeUrl(credential, { paperId, userKey });
-      const store = await readStore();
-      store.nowCoderJudgeRequests.unshift({ paperId, userKey, url: result.url, createdAt: Date.now() });
-      store.nowCoderJudgeRequests = store.nowCoderJudgeRequests.slice(0, 20);
-      await writeStore(store);
-      return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      return { content: [{ type: "text", text: `${message}。牛客接口需要企业版 apiKey/token，并已在 FocusCode App 本机配置。` }] };
-    }
   },
 );
 

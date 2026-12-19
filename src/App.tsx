@@ -6,6 +6,8 @@ import { Hot200View } from "./components/Hot200View";
 import { LeetCodePage } from "./components/LeetCodePage";
 import { LeetCodeWorkspace } from "./components/LeetCodeWorkspace";
 import { MockSetup } from "./components/MockSetup";
+import { NowCoderPage } from "./components/NowCoderPage";
+import { NowCoderWorkspace } from "./components/NowCoderWorkspace";
 import { PatternsView } from "./components/PatternsView";
 import { PlatformView } from "./components/PlatformView";
 import { Sidebar } from "./components/Sidebar";
@@ -24,6 +26,16 @@ import {
   logoutLeetCode,
   type LeetCodeAccount,
 } from "./lib/leetcode-account";
+import type { NowCoderProblemTarget } from "./lib/nowcoder-client";
+import {
+  beginNowCoderLogin,
+  cancelNowCoderLogin,
+  disconnectedNowCoderAccount,
+  getNowCoderAccount,
+  getNowCoderLoginState,
+  logoutNowCoder,
+  type NowCoderAccount,
+} from "./lib/nowcoder-account";
 import { isTauriRuntime } from "./lib/runtime";
 import { useLeetCodeSync } from "./lib/use-leetcode-sync";
 import {
@@ -52,6 +64,7 @@ type AppLocation = {
   mockActive: boolean;
   mockDuration: number;
   leetcodeTarget?: LeetCodeTarget;
+  nowcoderTarget?: NowCoderProblemTarget;
 };
 
 const SIDEBAR_STORAGE_KEY = "focuscode.sidebar.collapsed";
@@ -85,6 +98,7 @@ function sameLocation(left: AppLocation, right: AppLocation) {
     left.mockActive === right.mockActive &&
     left.mockDuration === right.mockDuration &&
     sameLeetCodeTarget(left.leetcodeTarget, right.leetcodeTarget) &&
+    sameNowCoderTarget(left.nowcoderTarget, right.nowcoderTarget) &&
     left.workspace.topicId === right.workspace.topicId &&
     left.workspace.kind === right.workspace.kind &&
     left.workspace.initialStep === right.workspace.initialStep &&
@@ -106,6 +120,25 @@ function sameLeetCodeTarget(
     left.paidOnly === right.paidOnly &&
     left.questionNumber === right.questionNumber &&
     left.isFavorite === right.isFavorite
+  );
+}
+
+function sameNowCoderTarget(
+  left: NowCoderProblemTarget | undefined,
+  right: NowCoderProblemTarget | undefined,
+) {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.uuid === right.uuid &&
+    left.questionId === right.questionId &&
+    left.title === right.title &&
+    left.number === right.number &&
+    left.difficulty === right.difficulty &&
+    left.memberOnly === right.memberOnly &&
+    left.tpId === right.tpId &&
+    left.tqId === right.tqId &&
+    left.codingProblemId === right.codingProblemId
   );
 }
 
@@ -136,9 +169,18 @@ export default function App() {
   const [leetcodeLoginMessage, setLeetcodeLoginMessage] = useState<
     string | null
   >(null);
+  const [nowCoderAccount, setNowCoderAccount] = useState<NowCoderAccount>(
+    disconnectedNowCoderAccount,
+  );
+  const [nowCoderLoginBusy, setNowCoderLoginBusy] = useState(false);
+  const [nowCoderLoginMessage, setNowCoderLoginMessage] = useState<
+    string | null
+  >(null);
   const leetcodeSync = useLeetCodeSync(leetcodeAccount);
   const loginPollRef = useRef<number | null>(null);
   const loginRunRef = useRef(0);
+  const nowCoderLoginPollRef = useRef<number | null>(null);
+  const nowCoderLoginRunRef = useRef(0);
   const {
     view,
     patternSelection,
@@ -146,6 +188,7 @@ export default function App() {
     mockActive,
     mockDuration,
     leetcodeTarget,
+    nowcoderTarget,
   } = location;
 
   const recommendation = useMemo(
@@ -219,6 +262,7 @@ export default function App() {
       view: "practice",
       mockActive: false,
       leetcodeTarget: undefined,
+      nowcoderTarget: undefined,
       workspace: {
         topicId,
         kind,
@@ -243,6 +287,7 @@ export default function App() {
       view: nextView,
       mockActive: nextView === "mock" ? false : current.mockActive,
       leetcodeTarget: undefined,
+      nowcoderTarget: undefined,
       patternSelection:
         nextView === "patterns" ? undefined : current.patternSelection,
     });
@@ -254,6 +299,7 @@ export default function App() {
       view: "patterns",
       patternSelection: patternId,
       leetcodeTarget: undefined,
+      nowcoderTarget: undefined,
     });
   }
 
@@ -265,6 +311,7 @@ export default function App() {
       view: "leetcode",
       mockActive: false,
       leetcodeTarget: undefined,
+      nowcoderTarget: undefined,
     });
   }
 
@@ -275,6 +322,7 @@ export default function App() {
       view: "leetcode",
       mockActive: false,
       leetcodeTarget: target,
+      nowcoderTarget: undefined,
     });
   }
 
@@ -287,6 +335,33 @@ export default function App() {
     openLeetCodeList();
   }
 
+  function openNowCoderList() {
+    const current = locationRef.current;
+    if (current.view === "nowcoder" && !current.nowcoderTarget) return;
+    commitLocation({
+      ...current,
+      view: "nowcoder",
+      mockActive: false,
+      leetcodeTarget: undefined,
+      nowcoderTarget: undefined,
+    });
+  }
+
+  function openNowCoderProblem(target: NowCoderProblemTarget) {
+    const current = locationRef.current;
+    commitLocation({
+      ...current,
+      view: "nowcoder",
+      mockActive: false,
+      leetcodeTarget: undefined,
+      nowcoderTarget: target,
+    });
+  }
+
+  function closeNowCoderWorkspace() {
+    openNowCoderList();
+  }
+
   function startMock(topicId: string, durationMinutes: number) {
     const current = locationRef.current;
     commitLocation({
@@ -295,6 +370,7 @@ export default function App() {
       mockDuration: durationMinutes,
       mockActive: true,
       leetcodeTarget: undefined,
+      nowcoderTarget: undefined,
       workspace: {
         topicId,
         kind: "mock",
@@ -348,6 +424,14 @@ export default function App() {
     }
   }
 
+  function stopNowCoderLoginPolling() {
+    nowCoderLoginRunRef.current += 1;
+    if (nowCoderLoginPollRef.current !== null) {
+      window.clearTimeout(nowCoderLoginPollRef.current);
+      nowCoderLoginPollRef.current = null;
+    }
+  }
+
   const refreshLeetcodeAccount = useCallback(async () => {
     try {
       const account = await getLeetCodeAccount();
@@ -355,6 +439,18 @@ export default function App() {
     } catch (error) {
       setLeetcodeAccount(
         disconnectedLeetCodeAccount(
+          error instanceof Error ? error.message : String(error),
+        ),
+      );
+    }
+  }, []);
+
+  const refreshNowCoderAccount = useCallback(async () => {
+    try {
+      setNowCoderAccount(await getNowCoderAccount());
+    } catch (error) {
+      setNowCoderAccount(
+        disconnectedNowCoderAccount(
           error instanceof Error ? error.message : String(error),
         ),
       );
@@ -448,6 +544,92 @@ export default function App() {
     }
   }
 
+  async function handleLoginNowCoder() {
+    setNowCoderLoginMessage(null);
+    if (!isTauriRuntime()) {
+      setNowCoderLoginMessage("浏览器预览仅支持匿名浏览，桌面版可登录牛客。");
+      return;
+    }
+    stopNowCoderLoginPolling();
+    const runId = nowCoderLoginRunRef.current;
+    setNowCoderLoginBusy(true);
+    setNowCoderLoginMessage("正在打开牛客官方登录窗口...");
+    try {
+      await beginNowCoderLogin();
+    } catch (error) {
+      if (nowCoderLoginRunRef.current !== runId) return;
+      setNowCoderLoginBusy(false);
+      setNowCoderLoginMessage(
+        error instanceof Error ? error.message : String(error),
+      );
+      return;
+    }
+
+    const poll = async () => {
+      if (nowCoderLoginRunRef.current !== runId) return;
+      try {
+        const state = await getNowCoderLoginState();
+        if (nowCoderLoginRunRef.current !== runId) return;
+        setNowCoderAccount(state.account);
+        if (state.account.connected) {
+          setNowCoderLoginBusy(false);
+          setNowCoderLoginMessage("登录成功，会话已保存到系统凭据库。");
+          nowCoderLoginPollRef.current = null;
+          return;
+        }
+        if (!state.windowOpen) {
+          setNowCoderLoginBusy(false);
+          setNowCoderLoginMessage("登录窗口已关闭，未完成登录。");
+          nowCoderLoginPollRef.current = null;
+          return;
+        }
+        setNowCoderLoginMessage("请在新窗口完成扫码或短信认证...");
+        nowCoderLoginPollRef.current = window.setTimeout(() => {
+          void poll();
+        }, 800);
+      } catch (error) {
+        if (nowCoderLoginRunRef.current !== runId) return;
+        setNowCoderLoginBusy(false);
+        setNowCoderLoginMessage(
+          error instanceof Error ? error.message : String(error),
+        );
+        nowCoderLoginPollRef.current = null;
+      }
+    };
+    nowCoderLoginPollRef.current = window.setTimeout(() => {
+      void poll();
+    }, 700);
+  }
+
+  async function handleCancelNowCoderLogin() {
+    stopNowCoderLoginPolling();
+    setNowCoderLoginBusy(false);
+    setNowCoderLoginMessage(null);
+    try {
+      await cancelNowCoderLogin();
+    } catch (error) {
+      setNowCoderLoginMessage(
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+  }
+
+  async function handleLogoutNowCoder() {
+    stopNowCoderLoginPolling();
+    setNowCoderLoginBusy(true);
+    setNowCoderLoginMessage(null);
+    try {
+      setNowCoderAccount(await logoutNowCoder());
+      setNowCoderLoginMessage("已退出牛客。");
+    } catch (error) {
+      setNowCoderLoginMessage(
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      setNowCoderLoginBusy(false);
+    }
+  }
+
   useEffect(() => {
     try {
       window.localStorage.setItem(
@@ -459,10 +641,12 @@ export default function App() {
 
   useEffect(() => {
     void refreshLeetcodeAccount();
+    void refreshNowCoderAccount();
     return () => {
       stopLoginPolling();
+      stopNowCoderLoginPolling();
     };
-  }, [refreshLeetcodeAccount]);
+  }, [refreshLeetcodeAccount, refreshNowCoderAccount]);
 
   useEffect(() => {
     function handleContextMenu(event: MouseEvent) {
@@ -579,6 +763,7 @@ export default function App() {
         collapsed={sidebarCollapsed}
         profile={snapshot.profile}
         leetcodeAccount={leetcodeAccount}
+        nowCoderAccount={nowCoderAccount}
         readiness={readiness.score}
         onToggleCollapsed={() => setSidebarCollapsed((current) => !current)}
         onNavigate={navigate}
@@ -636,6 +821,30 @@ export default function App() {
               leetcodeSync={leetcodeSync}
               onOpenProblem={openLeetCodeProblem}
               onOpenSettings={() => setGoalOpen(true)}
+            />
+          ))}
+
+        {view === "nowcoder" &&
+          (nowcoderTarget ? (
+            <NowCoderWorkspace
+              key={`${nowcoderTarget.uuid}-${nowcoderTarget.tqId ?? ""}`}
+              target={nowcoderTarget}
+              account={nowCoderAccount}
+              loginBusy={nowCoderLoginBusy}
+              onBack={closeNowCoderWorkspace}
+              onLogin={() => void handleLoginNowCoder()}
+              onCancelLogin={() => void handleCancelNowCoderLogin()}
+              onSubmission={recordSubmission}
+            />
+          ) : (
+            <NowCoderPage
+              account={nowCoderAccount}
+              loginBusy={nowCoderLoginBusy}
+              loginMessage={nowCoderLoginMessage}
+              onOpenProblem={openNowCoderProblem}
+              onLogin={() => void handleLoginNowCoder()}
+              onCancelLogin={() => void handleCancelNowCoderLogin()}
+              onLogout={() => void handleLogoutNowCoder()}
             />
           ))}
 
@@ -726,14 +935,20 @@ export default function App() {
         <GoalModal
           profile={snapshot.profile}
           leetcodeAccount={leetcodeAccount}
+          nowCoderAccount={nowCoderAccount}
           leetcodeLoginBusy={leetcodeLoginBusy}
           leetcodeLoginMessage={leetcodeLoginMessage}
+          nowCoderLoginBusy={nowCoderLoginBusy}
+          nowCoderLoginMessage={nowCoderLoginMessage}
           onClose={() => setGoalOpen(false)}
           onSave={updateProfile}
           onRefreshLeetcodeAccount={refreshLeetcodeAccount}
           onLoginLeetcode={() => void handleLoginLeetcode()}
           onCancelLeetcodeLogin={() => void handleCancelLeetcodeLogin()}
           onLogoutLeetcode={() => void handleLogoutLeetcode()}
+          onLoginNowCoder={() => void handleLoginNowCoder()}
+          onCancelNowCoderLogin={() => void handleCancelNowCoderLogin()}
+          onLogoutNowCoder={() => void handleLogoutNowCoder()}
         />
       )}
       {shortcutsOpen && (

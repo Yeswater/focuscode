@@ -3,10 +3,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import cors from "cors";
 import {
-  getQuickJudgeUrl,
-  type NowCoderCredential,
-} from "../src/lib/nowcoder-client";
-import { readNowCoderCredential, removeNowCoderCredential, writeNowCoderCredential } from "./local-credential";
+  fetchNowCoderKnowledge,
+  fetchNowCoderProblemHtml,
+  fetchNowCoderQuestionDetail,
+  fetchNowCoderTopicQuestions,
+  fetchNowCoderTopics,
+} from "./nowcoder-proxy";
 import { readStore, writeStore } from "./store";
 import { renderStudyVideo } from "./video-renderer";
 import { runJavaFiles } from "./java-runner";
@@ -63,18 +65,10 @@ function toErrorResponse(error: unknown) {
 
 app.get("/api/health", async (_request, response) => {
   const stored = await loadCredential();
-  let nowCoderConnected = false;
-  try {
-    await readNowCoderCredential();
-    nowCoderConnected = true;
-  } catch {
-    nowCoderConnected = false;
-  }
   response.json({
     ok: true,
     connected: Boolean(stored),
     username: stored?.username ?? null,
-    nowCoderConnected,
   });
 });
 
@@ -177,45 +171,53 @@ app.get("/api/leetcode/submissions/:submissionId", async (request, response) => 
   }
 });
 
-app.post("/api/nowcoder/connect", async (request, response) => {
+app.get("/api/nowcoder/topics", async (_request, response) => {
   try {
-    const credential: NowCoderCredential = {
-      apiKey: String(request.body?.apiKey ?? "").trim(),
-      token: String(request.body?.token ?? "").trim(),
-    };
-    await writeNowCoderCredential(credential);
-    response.json({ ok: true, connected: true, scope: "enterprise-judge-url" });
+    response.json(await fetchNowCoderTopics());
+  } catch (error) {
+    response.status(502).json(toErrorResponse(error));
+  }
+});
+
+app.get("/api/nowcoder/knowledge", async (request, response) => {
+  try {
+    const rawPid = request.query.pid;
+    const pid = Number(Array.isArray(rawPid) ? rawPid[0] : rawPid);
+    if (!Number.isInteger(pid) || pid <= 0 || pid > 100_000_000) {
+      throw new Error("缺少有效的题单 pid。");
+    }
+    response.json(await fetchNowCoderKnowledge(pid));
   } catch (error) {
     response.status(400).json(toErrorResponse(error));
   }
 });
 
-app.post("/api/nowcoder/disconnect", async (_request, response) => {
+app.get("/api/nowcoder/topic-questions", async (request, response) => {
   try {
-    await removeNowCoderCredential();
-    response.json({ ok: true });
-  } catch {
-    response.json({ ok: true });
+    response.json(
+      await fetchNowCoderTopicQuestions(
+        request.query as Record<string, unknown>,
+      ),
+    );
+  } catch (error) {
+    response.status(502).json(toErrorResponse(error));
   }
 });
 
-app.post("/api/nowcoder/judge-url", async (request, response) => {
+app.get("/api/nowcoder/question-detail", async (request, response) => {
   try {
-    const credential = await readNowCoderCredential();
-    const result = await getQuickJudgeUrl(credential, {
-      paperId: String(request.body?.paperId ?? ""),
-      userKey: String(request.body?.userKey ?? ""),
-    });
-    const store = await readStore();
-    store.nowCoderJudgeRequests.unshift({
-      paperId: String(request.body?.paperId ?? ""),
-      userKey: String(request.body?.userKey ?? ""),
-      url: result.url,
-      createdAt: Date.now(),
-    });
-    store.nowCoderJudgeRequests = store.nowCoderJudgeRequests.slice(0, 20);
-    await writeStore(store);
-    response.json({ ok: true, ...result });
+    response.json(await fetchNowCoderQuestionDetail(request.query.uuid));
+  } catch (error) {
+    response.status(400).json(toErrorResponse(error));
+  }
+});
+
+app.get("/api/nowcoder/problem-html", async (request, response) => {
+  try {
+    const html = await fetchNowCoderProblemHtml(
+      request.query as Record<string, unknown>,
+    );
+    response.type("text/html; charset=utf-8").send(html);
   } catch (error) {
     response.status(400).json(toErrorResponse(error));
   }

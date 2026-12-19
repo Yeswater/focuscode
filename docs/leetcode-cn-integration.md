@@ -32,7 +32,7 @@ LeetCode CN 的 `problemsetQuestionList.questions.topicTags` 返回类型是 `Co
 
 首期已落地的刷题闭环：
 
-- **独立入口**：LeetCode 从「外部题库」拆出为左侧一级导航；「牛客与工坊」仅保留牛客企业 API 与讲解视频工坊。
+- **独立入口**：LeetCode 与牛客均拆为左侧一级导航；「讲解工坊」仅保留本地视频脚本与 1080p MP4 渲染，不再混排外部平台连接。
 - **全量题库**：`problemsetQuestionList` 分页 `limit=50, skip`，可连续浏览 4531 题至末页（末页 31 题）；支持服务端关键词搜索、7 个分类（全部/算法/数据库/Shell/多线程/JavaScript/Pandas）、难度、登录后状态筛选与四种排序；筛选条件与页码会记住。
 - **接口选型修正**：线上复测发现 `problemsetQuestionListV2` 当前会忽略 `categorySlug`，且匿名带 `searchKeyword` 会返回「请先注册/登录」；CN 的 V1 `problemsetQuestionList` 则准确支持分类（全部 4531 / 算法 4004 / 数据库 323 / Shell 4 / 多线程 9 / JavaScript 67 / Pandas 338）、匿名搜索、难度、排序与完整分页，并直接返回 `acRate`、`isFavor`、`paidOnly`、`status`。因此首期列表统一使用 V1，`acRate` 从 0–1 归一为百分比展示。
 - **每日一题与真实进度**：`questionOfTodayV2` 每日一题卡片；登录后展示已解总数、Easy/Medium/Hard、连胜、`totalActiveDays`；`dailyCheckin` 支持每日打卡；`userProgressQuestionList` 同步已通过/尝试过的全部 slug，列表行与 Hot 200 共用这一状态集合。

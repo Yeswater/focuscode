@@ -33,12 +33,6 @@ export type McpStore = {
     width?: number;
     height?: number;
   }>;
-  nowCoderJudgeRequests: Array<{
-    paperId: string;
-    userKey: string;
-    url: string;
-    createdAt: number;
-  }>;
   platformProblems: Array<{
     remoteId: string;
     title: string;
@@ -58,7 +52,6 @@ const initialStore: McpStore = {
   notes: {},
   studies: {},
   videos: {},
-  nowCoderJudgeRequests: [],
   platformProblems: [],
 };
 
@@ -71,7 +64,6 @@ export async function readStore(): Promise<McpStore> {
       ...parsed,
       studies: parsed.studies ?? {},
       videos: parsed.videos ?? {},
-      nowCoderJudgeRequests: parsed.nowCoderJudgeRequests ?? [],
       platformProblems: parsed.platformProblems ?? [],
     };
   } catch {
