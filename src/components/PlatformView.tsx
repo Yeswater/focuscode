@@ -8,6 +8,7 @@ import {
   videoProviderLabel,
 } from "../lib/video-client";
 import type { AppSnapshot } from "../types";
+import { CodexSelect } from "./CodexSelect";
 import { Icon } from "./Icon";
 
 type PlatformViewProps = {
@@ -102,20 +103,15 @@ export function PlatformView({
             选择内置题后，系统会生成算法状态动画、代码高亮和同步字幕，用神经中文语音优先合成 1080p MP4，产物保存在 exports/videos。
           </p>
           <label htmlFor="video-topic">讲解题目</label>
-          <div className="select-wrap">
-            <select
-              id="video-topic"
-              value={videoTopicId}
-              onChange={(event) => setVideoTopicId(event.target.value)}
-            >
-              {topics.map((topic) => (
-                <option key={topic.id} value={topic.id}>
-                  {topic.title} · {topic.pattern}
-                </option>
-              ))}
-            </select>
-            <Icon name="chevron" size={16} />
-          </div>
+          <CodexSelect
+            id="video-topic"
+            value={videoTopicId}
+            options={topics.map((topic) => ({
+              value: topic.id,
+              label: `${topic.title} · ${topic.pattern}`,
+            }))}
+            onChange={setVideoTopicId}
+          />
           <button
             className="button primary-button"
             type="button"

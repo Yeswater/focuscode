@@ -21,6 +21,7 @@ import {
   type NowCoderQuestionPage,
   type NowCoderTopic,
 } from "../lib/nowcoder-client";
+import { CodexSelect } from "./CodexSelect";
 import { Icon } from "./Icon";
 
 type NowCoderPageProps = {
@@ -332,9 +333,19 @@ export function NowCoderPage({
     !error &&
     hasData &&
     (isTreeTopic ? treeFilteredTotal === 0 : (pageData?.questions.length ?? 0) === 0);
+  const topicOptions = catalog
+    ? catalog.groups.flatMap((group) =>
+        group.topics.map((topic) => ({
+          value: String(topic.id),
+          label: `${topic.name}${topic.memberOnly ? " · 会员" : ""}${topic.tips ? ` · ${topic.tips}` : ""}`,
+          group: group.name,
+        })),
+      )
+    : [{ value: "", label: "加载题单...", disabled: true }];
 
   return (
     <main className="page leetcode-page nowcoder-page">
+      <div className="page-top-zone nc-top-zone">
       <header className="lc-list-head nc-list-head">
         <div className="lc-list-title">
           <span className="eyebrow">牛客 · 个人练习</span>
@@ -362,8 +373,8 @@ export function NowCoderPage({
                 {username}
                 {account.isMember && <em className="premium-badge">会员</em>}
               </strong>
-              <small title={loginMessage ?? "会话保存在系统凭据库"}>
-                {loginMessage ?? "会话保存在系统凭据库"}
+              <small title={loginMessage ?? "会话保存在本机凭据文件"}>
+                {loginMessage ?? "会话保存在本机凭据文件"}
               </small>
             </span>
             <button
@@ -414,8 +425,7 @@ export function NowCoderPage({
         )}
       </header>
 
-      <section className="panel lc-browser nc-browser">
-        <header className="lc-toolbar nc-toolbar">
+        <header className="lc-toolbar nc-toolbar nc-filterbar">
           <div className="search-box lc-search">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <circle cx="10.5" cy="10.5" r="6.5" />
@@ -429,62 +439,49 @@ export function NowCoderPage({
               aria-label="搜索牛客题库"
             />
           </div>
-          <select
+          <CodexSelect
             className="nc-topic-select"
-            value={selectedTopicId ?? ""}
-            onChange={(event) =>
-              changeFilter(() => selectTopic(Number(event.target.value)))
+            value={selectedTopicId == null ? "" : String(selectedTopicId)}
+            options={topicOptions}
+            onChange={(next) =>
+              changeFilter(() => selectTopic(Number(next)))
             }
-            aria-label="选择题单"
+            ariaLabel="选择题单"
             title={selectedTopic ? knowledgeSectionTitle(selectedTopic) : "选择题单"}
             disabled={!catalog}
-          >
-            {!catalog && <option value="">加载题单...</option>}
-            {catalog?.groups.map((group) => (
-              <optgroup key={group.name} label={group.name}>
-                {group.topics.map((topic) => (
-                  <option key={topic.id} value={topic.id}>
-                    {topic.name}
-                    {topic.memberOnly ? " · 会员" : ""}
-                    {topic.tips ? ` · ${topic.tips}` : ""}
-                  </option>
-                ))}
-              </optgroup>
-            ))}
-          </select>
-          <select
+          />
+          <CodexSelect
+            className="nc-filter-select"
             value={difficulty}
-            onChange={(event) =>
-              changeFilter(() =>
-                setDifficulty(event.target.value as DifficultyFilter),
-              )
+            options={[
+              { value: "", label: "全部难度" },
+              ...DIFFICULTY_OPTIONS.map((item) => ({
+                value: item.value,
+                label: item.label,
+              })),
+            ]}
+            onChange={(next) =>
+              changeFilter(() => setDifficulty(next as DifficultyFilter))
             }
-            aria-label="难度筛选"
+            ariaLabel="难度筛选"
             title="难度筛选"
-          >
-            <option value="">全部难度</option>
-            {DIFFICULTY_OPTIONS.map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-          <select
+          />
+          <CodexSelect
+            className="nc-filter-select"
             value={status}
             disabled={!connected}
-            onChange={(event) =>
-              changeFilter(() =>
-                setStatus(event.target.value as StatusFilter),
-              )
+            options={[
+              { value: "", label: "全部状态" },
+              { value: "solved", label: "已通过" },
+              { value: "attempted", label: "未通过" },
+              { value: "todo", label: "未提交" },
+            ]}
+            onChange={(next) =>
+              changeFilter(() => setStatus(next as StatusFilter))
             }
-            aria-label="完成状态筛选"
+            ariaLabel="完成状态筛选"
             title={connected ? "完成状态筛选" : "登录后可按完成状态筛选"}
-          >
-            <option value="">全部状态</option>
-            <option value="solved">已通过</option>
-            <option value="attempted">未通过</option>
-            <option value="todo">未提交</option>
-          </select>
+          />
           <button
             className="nc-refresh"
             type="button"
@@ -497,7 +494,9 @@ export function NowCoderPage({
             刷新
           </button>
         </header>
+      </div>
 
+      <section className="panel lc-browser nc-browser">
         <div className="lc-result-meta nc-result-meta">
           <div className="lc-result-summary">
             {(loading || catalogLoading) && (

@@ -112,7 +112,7 @@ server.registerTool(
       await writeStore(store);
       return { content: [{ type: "text", text: JSON.stringify({ saved: mapped.length, problems: mapped }, null, 2) }] };
     }
-    return { content: [{ type: "text", text: "MCP 不再读取浏览器 Cookie。请先在 FocusCode App 登录；平台提交会通过共享本机认证服务读取系统凭据库。" }] };
+    return { content: [{ type: "text", text: "MCP 不再读取浏览器 Cookie。请先在 FocusCode App 登录；平台提交会通过共享本机认证服务读取本机凭据。" }] };
   },
 );
 

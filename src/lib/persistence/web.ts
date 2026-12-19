@@ -7,6 +7,7 @@ import {
 const DATABASE_NAMES: Record<StorageArea, string> = {
   learning: "focuscode-learning",
   cache: "focuscode-cache",
+  agent: "focuscode-agent",
 };
 const STORE_NAME = "documents";
 const LEGACY_KEY = "focuscode.snapshot.v1";

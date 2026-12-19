@@ -648,7 +648,7 @@ test("同一会话下的并发请求互不覆盖且全部成功", async () => {
   }
 });
 
-test("代理重启后会话令牌失效，但系统凭据库中的共享登录态仍可恢复", async () => {
+test("代理重启后会话令牌失效，但共享凭据存储中的登录态仍可恢复", async () => {
   const store: FakeStore = { leetcode: null, nowcoder: null };
   const fake = new FakeAuthBackend(store);
   const firstApp = createPlatformApp({

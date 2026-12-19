@@ -522,7 +522,7 @@ export function NowCoderWorkspace({
                   type="button"
                   disabled={accountRestoreBusy}
                   onClick={onRestore}
-                  title="授权 FocusCode 读取系统凭据库中的牛客登录"
+                  title="授权 FocusCode 读取本机保存的牛客登录"
                 >
                   {accountRestoreBusy ? "等待系统授权..." : "恢复登录"}
                 </button>

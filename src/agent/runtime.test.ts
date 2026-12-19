@@ -1,0 +1,282 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  buildAgentModelMessages,
+  runAgentTurn,
+  type AgentModelGateway,
+} from "./runtime";
+import type {
+  AgentProblemSnapshot,
+  AgentSurface,
+} from "./surface";
+import { agentToolDefinitions, executeAgentTool } from "./tools";
+import type { AgentModelResult, AgentSession } from "./types";
+
+const context: AgentProblemSnapshot = {
+  kind: "problem",
+  platform: "local",
+  topicId: "two-sum",
+  title: "两数之和",
+  difficulty: "Easy",
+  pattern: "哈希表",
+  prompt: "返回数组中和为目标值的两个下标。",
+  clarifyQuestions: ["是否保证只有一个答案？"],
+  starterCode: "class Solution {}",
+  code: "class Solution { int[] solve(int[] nums, int target) { return new int[]{}; } }",
+  revision: 2,
+  lastRun: null,
+  capabilities: { localRun: true, applyEdit: true, referenceSolution: true },
+};
+
+const pageContext: AgentProblemSnapshot = {
+  kind: "page",
+  platform: "local",
+  topicId: "page:home",
+  title: "今日计划",
+  difficulty: "",
+  pattern: "应用页面",
+  prompt: "当前 tab：今日计划\n学习概况：已练习 3/200 题，掌握 1 题。",
+  clarifyQuestions: [],
+  starterCode: "",
+  code: "",
+  revision: 0,
+  lastRun: null,
+  capabilities: {
+    localRun: false,
+    applyEdit: false,
+    referenceSolution: false,
+  },
+};
+
+function createSurface(overrides: Partial<AgentSurface> = {}): AgentSurface {
+  return {
+    getProblem: () => context,
+    runSamples: async () => ({
+      passed: false,
+      passedCount: 1,
+      totalCount: 3,
+      durationMs: 12,
+      output: "2 个用例失败",
+      cases: [
+        {
+          index: 1,
+          label: "重复值",
+          passed: false,
+          input: [[3, 3], 6],
+          expected: [0, 1],
+          actual: [],
+        },
+      ],
+    }),
+    getHistory: () => ({
+      progress: null,
+      recentSessions: [],
+      needsReview: false,
+      note: null,
+    }),
+    getReference: () => "参考思路",
+    applyProposal: () => ({ status: "applied" }),
+    undoProposal: () => ({ status: "undone" }),
+    ...overrides,
+  };
+}
+
+function createSession(): AgentSession {
+  return {
+    schemaVersion: 1,
+    id: "session_12345678",
+    title: "两数之和",
+    mode: "coach",
+    scope: { kind: "topic", topicId: "two-sum", topicTitle: "两数之和" },
+    model: "coach-model",
+    createdAt: 1,
+    updatedAt: 1,
+    events: [],
+    proposals: [],
+  };
+}
+
+function result(content: string): AgentModelResult {
+  return { content, toolCalls: [], finishReason: "stop" };
+}
+
+test("runtime runs a local sample tool and feeds the real result to the next step", async () => {
+  let sampleCode = "";
+  const gateway: AgentModelGateway = async (request) => {
+    const toolResult = request.messages.find((message) => message.role === "tool");
+    if (!toolResult) {
+      return {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [
+          { id: "call_sample", name: "run_samples", arguments: "{}" },
+        ],
+      };
+    }
+    assert.equal(toolResult.toolCallId, "call_sample");
+    assert.equal(
+      (JSON.parse(toolResult.content) as { passed: boolean }).passed,
+      false,
+    );
+    return result("先看重复值用例，当前返回了空数组。");
+  };
+  const session = await runAgentTurn({
+    session: createSession(),
+    userText: "为什么没通过？",
+    surface: createSurface({
+      runSamples: async (code) => {
+        sampleCode = code;
+        return createSurface().runSamples(code);
+      },
+    }),
+    signal: new AbortController().signal,
+    gateway,
+    persist: async (value) => value,
+  });
+  assert.equal(sampleCode, context.code);
+  const last = session.events.at(-1);
+  assert.equal(last?.type, "turn");
+  if (last?.type === "turn") assert.equal(last.status, "completed", last.error);
+  assert.ok(
+    session.events.some(
+      (event) => event.type === "tool" && event.name === "run_samples",
+    ),
+  );
+});
+
+test("proposal is stored as pending and never applied by the runtime", async () => {
+  const nextCode =
+    "class Solution { int[] solve(int[] nums, int target) { return new int[]{0, 1}; } }";
+  let step = 0;
+  const gateway: AgentModelGateway = async () => {
+    step += 1;
+    if (step === 1) {
+      return {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [
+          {
+            id: "call_patch",
+            name: "propose_code_change",
+            arguments: JSON.stringify({ summary: "补全返回值", code: nextCode }),
+          },
+        ],
+      };
+    }
+    return result("我准备了一个提案，点击应用后才会修改代码。");
+  };
+  const session = await runAgentTurn({
+    session: createSession(),
+    userText: "帮我改完整",
+    surface: createSurface(),
+    signal: new AbortController().signal,
+    gateway,
+    persist: async (value) => value,
+  });
+  assert.equal(session.proposals.length, 1);
+  assert.equal(session.proposals[0].status, "pending");
+  assert.equal(session.proposals[0].topicId, "two-sum");
+  assert.equal(session.proposals[0].baseCode, context.code);
+  assert.equal(session.proposals[0].proposedCode, nextCode);
+  assert.equal(session.proposals[0].baseRevision, 2);
+  assert.equal(context.code.includes("return new int[]{0, 1}"), false);
+});
+
+test("reference tools only exist in explicit solution mode", () => {
+  assert.equal(
+    agentToolDefinitions("coach", context).some(
+      (tool) => tool.name === "read_reference_section",
+    ),
+    false,
+  );
+  assert.equal(
+    agentToolDefinitions("solution", context).some(
+      (tool) => tool.name === "read_reference_section",
+    ),
+    true,
+  );
+});
+
+test("page context hides code tools and describes a read-only page", async () => {
+  const pageSurface = createSurface({ getProblem: () => pageContext });
+  for (const mode of ["coach", "solution"] as const) {
+    const names = agentToolDefinitions(mode, pageContext).map(
+      (tool) => tool.name,
+    );
+    assert.equal(names.includes("run_samples"), false);
+    assert.equal(names.includes("propose_code_change"), false);
+    assert.equal(names.includes("read_reference_section"), false);
+  }
+  const pageSession: AgentSession = {
+    ...createSession(),
+    id: "session_page_1234",
+    title: "今日计划",
+    scope: { kind: "page", pageId: "page:home", pageTitle: "今日计划" },
+  };
+  const messages = buildAgentModelMessages(pageSession, pageSurface);
+  const attached =
+    messages.find((message) => message.role === "user")?.content ?? "";
+  assert.match(attached, /当前页面：今日计划/);
+  assert.match(attached, /当前页面没有可读写的题目代码/);
+  assert.doesNotMatch(attached, /当前 Java 代码/);
+  const rejection = await executeAgentTool({
+    call: { id: "call_bad", name: "run_samples", arguments: "{}" },
+    context: pageContext,
+    surface: pageSurface,
+    mode: "coach",
+    signal: new AbortController().signal,
+  });
+  assert.equal(rejection.isError, true);
+  assert.match(rejection.content, /不可用/);
+});
+
+test("page session completes a turn with page context and no code tools", async () => {
+  let seenTools: string[] = [];
+  let seenAttached = "";
+  const session = await runAgentTurn({
+    session: {
+      ...createSession(),
+      id: "session_page_turn",
+      title: "今日计划",
+      scope: { kind: "page", pageId: "page:home", pageTitle: "今日计划" },
+    },
+    userText: "今天最该先做什么？",
+    surface: createSurface({ getProblem: () => pageContext }),
+    signal: new AbortController().signal,
+    gateway: async (request) => {
+      seenTools = request.tools.map((tool) => tool.name);
+      seenAttached =
+        request.messages.find((message) => message.role === "user")
+          ?.content ?? "";
+      return result("先完成今天推荐的两数之和。");
+    },
+    persist: async (value) => value,
+  });
+  assert.equal(seenTools.includes("run_samples"), false);
+  assert.equal(seenTools.includes("propose_code_change"), false);
+  assert.match(seenAttached, /当前页面：今日计划/);
+  const turn = session.events.at(-1);
+  assert.equal(turn?.type, "turn");
+  if (turn?.type === "turn") assert.equal(turn.status, "completed");
+});
+
+test("an already cancelled turn is persisted as cancelled without calling the model", async () => {
+  let called = false;
+  const controller = new AbortController();
+  controller.abort();
+  const session = await runAgentTurn({
+    session: createSession(),
+    userText: "给一个提示",
+    surface: createSurface(),
+    signal: controller.signal,
+    gateway: async () => {
+      called = true;
+      return result("不应调用");
+    },
+    persist: async (value) => value,
+  });
+  assert.equal(called, false);
+  const turn = session.events.at(-1);
+  assert.equal(turn?.type, "turn");
+  if (turn?.type === "turn") assert.equal(turn.status, "cancelled");
+});

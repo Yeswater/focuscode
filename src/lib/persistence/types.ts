@@ -1,4 +1,4 @@
-export type StorageArea = "learning" | "cache";
+export type StorageArea = "learning" | "cache" | "agent";
 
 export type DocumentLoadResult = {
   value: unknown | null;
