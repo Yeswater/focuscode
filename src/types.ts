@@ -208,11 +208,35 @@ export type LearningProfile = {
   createdAt: number;
 };
 
+export type ArchivedSolutionDiagram = {
+  title: string;
+  xml: string;
+};
+
+export type ArchivedSolutionNote = {
+  id: string;
+  topicId: string;
+  title: string;
+  content: string;
+  diagrams: ArchivedSolutionDiagram[];
+  createdAt: number;
+  sessionId?: string;
+};
+
+export type ArchivedSolutionNoteInput = {
+  topicId: string;
+  title: string;
+  content: string;
+  diagrams?: ArchivedSolutionDiagram[];
+  sessionId?: string;
+};
+
 export type AppSnapshot = {
   submissions: Submission[];
   solvedIds: string[];
   bookmarks: string[];
   notes: Record<string, string>;
+  archivedNotes: Record<string, ArchivedSolutionNote[]>;
   studies: Record<string, GeneratedStudy>;
   videos: Record<string, VideoAsset>;
   failedReviewIds: string[];

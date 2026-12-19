@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  addArchivedSolutionNote,
+  createArchivedSolutionNote,
+  normalizeArchivedNotes,
+  removeArchivedSolutionNote,
+} from "./solution-notes";
+
+const diagram = {
+  title: "第 1 步",
+  xml: '<?xml version="1.0"?><mxfile><diagram name="x"><mxGraphModel><root><mxCell id="0"/></root></mxGraphModel></diagram></mxfile>',
+};
+
+test("normalizeArchivedNotes drops corrupt entries and keeps linked diagrams", () => {
+  const normalized = normalizeArchivedNotes({
+    "reverse-linked-list": [
+      {
+        id: "n1",
+        title: " 反转链表 · 解法笔记 ",
+        content: "先保存 next，再改 cur.next。",
+        diagrams: [diagram, { title: "坏图", xml: "<svg/>" }, null],
+        createdAt: 123,
+        sessionId: "session_12345678",
+      },
+      { id: "blank", content: "   " },
+      { id: "no-content" },
+      "junk",
+    ],
+    "two-sum": "not-an-array",
+    empty: [{ id: "x", content: "" }],
+  });
+  assert.deepEqual(Object.keys(normalized), ["reverse-linked-list"]);
+  const notes = normalized["reverse-linked-list"];
+  assert.equal(notes.length, 1);
+  assert.equal(notes[0].topicId, "reverse-linked-list");
+  assert.equal(notes[0].title, "反转链表 · 解法笔记");
+  assert.equal(notes[0].diagrams.length, 1);
+  assert.equal(notes[0].diagrams[0].title, "第 1 步");
+  assert.equal(notes[0].sessionId, "session_12345678");
+  assert.equal(notes[0].createdAt, 123);
+  assert.deepEqual(normalizeArchivedNotes(null), {});
+  assert.deepEqual(normalizeArchivedNotes([]), {});
+});
+
+test("archived notes are added newest-first per topic and can be removed", () => {
+  const first = createArchivedSolutionNote({
+    topicId: "reverse-linked-list",
+    title: "  ",
+    content: "  一条笔记  ",
+    diagrams: [diagram],
+    sessionId: "session_12345678",
+  });
+  assert.equal(first.title, "解法笔记");
+  assert.equal(first.content, "一条笔记");
+  assert.equal(first.diagrams.length, 1);
+  assert.equal(first.topicId, "reverse-linked-list");
+
+  const withFirst = addArchivedSolutionNote({}, first);
+  const second = createArchivedSolutionNote({
+    topicId: "reverse-linked-list",
+    title: "第二条",
+    content: "另一条笔记",
+  });
+  const withBoth = addArchivedSolutionNote(withFirst, second);
+  assert.deepEqual(
+    withBoth["reverse-linked-list"].map((note) => note.title),
+    ["第二条", "解法笔记"],
+  );
+
+  const afterDelete = removeArchivedSolutionNote(
+    withBoth,
+    "reverse-linked-list",
+    second.id,
+  );
+  assert.deepEqual(
+    afterDelete["reverse-linked-list"].map((note) => note.id),
+    [first.id],
+  );
+  assert.deepEqual(
+    removeArchivedSolutionNote(afterDelete, "reverse-linked-list", first.id),
+    {},
+  );
+  assert.throws(
+    () =>
+      createArchivedSolutionNote({
+        topicId: "reverse-linked-list",
+        title: "空",
+        content: "   ",
+      }),
+    /缺少题目或内容/,
+  );
+});

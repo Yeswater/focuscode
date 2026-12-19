@@ -18,28 +18,37 @@ import type {
   AgentCodeProposal,
   AgentProposalStatus,
   AgentSession,
-  AgentSessionMode,
 } from "../agent/types";
 import {
   getAgentConfig,
   type AgentConfigView,
 } from "../lib/agent-config";
-import { agentProviderLabel } from "../agent/providers";
+import type { ArchivedSolutionNoteInput } from "../types";
+import { AgentMarkdown } from "./AgentMarkdown";
 import { CodexSelect } from "./CodexSelect";
+import { DrawioDiagram } from "./DrawioDiagram";
 import { Icon } from "./Icon";
 
 type AgentPanelProps = {
-  contextTitle: string;
   surface: AgentSurface;
   collapsed: boolean;
   onToggleCollapsed: () => void;
   onOpenModelSettings: () => void;
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
+  onArchiveNote?: (note: ArchivedSolutionNoteInput) => void;
+};
+
+type ArchiveDraft = {
+  messageId: string;
+  title: string;
+  content: string;
+  diagrams: Array<{ title: string; xml: string; include: boolean }>;
 };
 
 const problemQuickPrompts = [
   "给我一点思路",
+  "生成图文题解",
   "检查未通过原因",
   "检查边界与复杂度",
 ];
@@ -83,6 +92,21 @@ function eventTime(timestamp: number) {
   }).format(timestamp);
 }
 
+function turnDiagrams(
+  events: AgentSession["events"],
+  index: number,
+): Array<{ title: string; xml: string }> {
+  let start = index - 1;
+  while (start >= 0 && events[start].type !== "user") start -= 1;
+  let end = index + 1;
+  while (end < events.length && events[end].type !== "user") end += 1;
+  return events
+    .slice(start + 1, end)
+    .flatMap((item) =>
+      item.type === "diagram" ? [{ title: item.title, xml: item.xml }] : [],
+    );
+}
+
 function proposalBelongsToTopic(
   proposal: AgentCodeProposal,
   currentContext: AgentProblemSnapshot,
@@ -96,19 +120,18 @@ function proposalBelongsToTopic(
 }
 
 export function AgentPanel({
-  contextTitle,
   surface,
   collapsed,
   onToggleCollapsed,
   onOpenModelSettings,
   onOpenSettings,
   onOpenShortcuts,
+  onArchiveNote,
 }: AgentPanelProps) {
   const [config, setConfig] = useState<AgentConfigView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sessions, setSessions] = useState<AgentSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
-  const [modeDraft, setModeDraft] = useState<AgentSessionMode>("coach");
   const [draft, setDraft] = useState("");
   const [streamingText, setStreamingText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -117,6 +140,11 @@ export function AgentPanel({
   const [proposalMessages, setProposalMessages] = useState<
     Record<string, string>
   >({});
+  const [archiveDraft, setArchiveDraft] = useState<ArchiveDraft | null>(null);
+  const [archivedMessageIds, setArchivedMessageIds] = useState<
+    Record<string, boolean>
+  >({});
+  const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
   const controllerRef = useRef<AbortController | null>(null);
   const lastPromptRef = useRef("");
 
@@ -124,8 +152,6 @@ export function AgentPanel({
     () => sessions.find((item) => item.id === activeSessionId) ?? null,
     [activeSessionId, sessions],
   );
-  const mode = activeSession?.mode ?? modeDraft;
-
   useEffect(() => {
     let cancelled = false;
     void Promise.all([getAgentConfig(), listAgentSessions()])
@@ -171,28 +197,20 @@ export function AgentPanel({
     };
   }, []);
 
+  useEffect(() => {
+    if (!archiveNotice) return;
+    const timer = window.setTimeout(() => setArchiveNotice(null), 3200);
+    return () => window.clearTimeout(timer);
+  }, [archiveNotice]);
+
   function updateSession(saved: AgentSession) {
     setSessions((current) => replaceSession(current, saved));
     setActiveSessionId(saved.id);
   }
 
-  async function changeMode(nextMode: AgentSessionMode) {
-    if (busy) return;
-    setModeDraft(nextMode);
-    if (!activeSession) return;
-    const next = { ...activeSession, mode: nextMode };
-    try {
-      updateSession(await saveAgentSession(next));
-      setActionError(null);
-    } catch (error) {
-      setActionError(error instanceof Error ? error.message : String(error));
-    }
-  }
-
   function startNewSession() {
     if (busy) return;
     setActiveSessionId(null);
-    setModeDraft("coach");
     setDraft("");
     setActionError(null);
     setConfirmDelete(false);
@@ -243,7 +261,6 @@ export function AgentPanel({
                 pageTitle: context.title,
               },
         model: config.model,
-        mode: modeDraft,
       });
     if (!activeSession) {
       updateSession(base);
@@ -260,7 +277,6 @@ export function AgentPanel({
         session: base,
         userText: text,
         surface,
-        mode: activeSession ? activeSession.mode : modeDraft,
         signal: controller.signal,
         callbacks: {
           onSession: updateSession,
@@ -339,6 +355,51 @@ export function AgentPanel({
     );
   }
 
+  function openArchiveDialog(
+    messageId: string,
+    content: string,
+    index: number,
+  ) {
+    if (!onArchiveNote || currentContext.kind !== "problem") return;
+    const diagrams = activeSession
+      ? turnDiagrams(activeSession.events, index)
+      : [];
+    setArchiveDraft({
+      messageId,
+      title: `${currentContext.title} · 解法笔记`,
+      content,
+      diagrams: diagrams.map((diagram) => ({ ...diagram, include: true })),
+    });
+  }
+
+  function confirmArchive() {
+    if (
+      !archiveDraft ||
+      !onArchiveNote ||
+      currentContext.kind !== "problem"
+    ) {
+      return;
+    }
+    const content = archiveDraft.content.trim();
+    if (!content) return;
+    const topicTitle = currentContext.title;
+    onArchiveNote({
+      topicId: currentContext.topicId,
+      title: archiveDraft.title.trim() || `${topicTitle} · 解法笔记`,
+      content,
+      diagrams: archiveDraft.diagrams
+        .filter((diagram) => diagram.include)
+        .map(({ title, xml }) => ({ title, xml })),
+      sessionId: activeSession?.id,
+    });
+    setArchivedMessageIds((current) => ({
+      ...current,
+      [archiveDraft.messageId]: true,
+    }));
+    setArchiveDraft(null);
+    setArchiveNotice(`已归档到《${topicTitle}》的解法笔记`);
+  }
+
   function handleComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
@@ -357,9 +418,6 @@ export function AgentPanel({
       : pageQuickPrompts;
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
   const toggleShortcut = isMac ? "⌃⌘B" : "Ctrl+Alt+B";
-  const modelLabel = config?.configured
-    ? `${agentProviderLabel(config.provider)} · ${config.model}`
-    : "模型尚未配置";
 
   return (
     <div
@@ -372,45 +430,8 @@ export function AgentPanel({
         className="agent-drawer agent-sidebar"
         aria-label="AI 算法教练"
       >
-        <header className="agent-drawer-head">
-          <div className="agent-drawer-title">
-            <strong>{contextTitle}</strong>
-            <small>{modelLabel}</small>
-          </div>
-          <div className="agent-drawer-actions">
-            <button
-              type="button"
-              className="agent-icon-button"
-              onClick={startNewSession}
-              disabled={busy}
-              title="新对话"
-              aria-label="新对话"
-            >
-              +
-            </button>
-          </div>
-        </header>
-
-        <div className="agent-toolbar">
-          <div className="agent-mode-switch" role="group" aria-label="教练模式">
-            <button
-              type="button"
-              className={mode === "coach" ? "is-active" : ""}
-              disabled={busy}
-              onClick={() => void changeMode("coach")}
-            >
-              教练
-            </button>
-            <button
-              type="button"
-              className={mode === "solution" ? "is-active" : ""}
-              disabled={busy}
-              onClick={() => void changeMode("solution")}
-            >
-              题解
-            </button>
-          </div>
-          {sessions.length > 0 && (
+        {sessions.length > 0 && (
+          <div className="agent-toolbar">
             <div className="agent-session-controls">
               <CodexSelect
                 compact
@@ -421,16 +442,14 @@ export function AgentPanel({
                   { value: "", label: "新对话" },
                   ...sessions.map((session) => ({
                     value: session.id,
-                    label: `${eventTime(session.updatedAt)} · ${
-                      session.mode === "solution" ? "题解" : "教练"
-                    }`,
+                    label: `${eventTime(session.updatedAt)} · ${session.title}`,
                   })),
                 ]}
                 onChange={(next) => {
                   setActiveSessionId(next || null);
                   setConfirmDelete(false);
                 }}
-                ariaLabel="切换教练会话"
+                ariaLabel="切换会话"
               />
               {activeSession && (
                 <button
@@ -451,8 +470,18 @@ export function AgentPanel({
                 </button>
               )}
             </div>
-          )}
-        </div>
+            <button
+              type="button"
+              className="agent-icon-button"
+              onClick={startNewSession}
+              disabled={busy}
+              title="新对话"
+              aria-label="新对话"
+            >
+              +
+            </button>
+          </div>
+        )}
 
         <div className="agent-messages" aria-live="polite">
           {loadError && <div className="agent-notice is-error">{loadError}</div>}
@@ -494,7 +523,7 @@ export function AgentPanel({
               </div>
             </section>
           )}
-          {activeSession?.events.map((event) => {
+          {activeSession?.events.map((event, eventIndex) => {
             if (event.type === "user") {
               return (
                 <div className="agent-message is-user" key={event.id}>
@@ -505,15 +534,56 @@ export function AgentPanel({
             }
             if (event.type === "assistant") {
               if (!event.content) return null;
+              const canArchive =
+                Boolean(onArchiveNote) && currentContext.kind === "problem";
+              const archived = Boolean(archivedMessageIds[event.id]);
               return (
-                <div className="agent-message is-assistant" key={event.id}>
-                  <div>{event.content}</div>
-                  <small>{eventTime(event.at)}</small>
+                <div
+                  className="agent-message is-assistant is-markdown"
+                  key={event.id}
+                >
+                  <AgentMarkdown content={event.content} />
+                  <div className="agent-message-meta">
+                    <small>{eventTime(event.at)}</small>
+                    {canArchive && (
+                      <button
+                        type="button"
+                        className={`agent-archive-button ${
+                          archived ? "is-archived" : ""
+                        }`}
+                        disabled={archived}
+                        onClick={() =>
+                          openArchiveDialog(event.id, event.content, eventIndex)
+                        }
+                        title={
+                          archived
+                            ? "已归档到当前题目的解法笔记"
+                            : "把这条回答归档为当前题目的解法笔记"
+                        }
+                      >
+                        <Icon
+                          name={archived ? "check" : "note"}
+                          size={12}
+                        />
+                        {archived ? "已归档" : "归档到题目"}
+                      </button>
+                    )}
+                  </div>
                 </div>
+              );
+            }
+            if (event.type === "diagram") {
+              return (
+                <DrawioDiagram
+                  key={event.id}
+                  title={event.title}
+                  xml={event.xml}
+                />
               );
             }
             if (event.type === "tool") {
               if (event.name === "ask_user") return null;
+              if (event.name === "draw_diagram" && !event.isError) return null;
               return (
                 <details
                   className={`agent-tool-card ${event.isError ? "is-error" : ""}`}
@@ -675,8 +745,12 @@ export function AgentPanel({
           })}
 
           {busy && (
-            <div className="agent-message is-assistant is-streaming">
-              <div>{streamingText || "正在分析当前页面与训练上下文..."}</div>
+            <div className="agent-message is-assistant is-streaming is-markdown">
+              {streamingText ? (
+                <AgentMarkdown content={streamingText} />
+              ) : (
+                <div>正在分析当前页面与训练上下文...</div>
+              )}
               <button type="button" onClick={stopTurn}>
                 停止生成
               </button>
@@ -687,6 +761,19 @@ export function AgentPanel({
         {actionError && (
           <div className="agent-inline-error" role="alert">
             {actionError}
+          </div>
+        )}
+        {archiveNotice && (
+          <div className="agent-archive-notice" role="status">
+            <Icon name="check" size={13} />
+            <span>{archiveNotice}</span>
+            <button
+              type="button"
+              onClick={() => setArchiveNotice(null)}
+              aria-label="关闭提示"
+            >
+              <Icon name="close" size={12} />
+            </button>
           </div>
         )}
 
@@ -703,20 +790,118 @@ export function AgentPanel({
                 : "先配置模型"
             }
             disabled={!ready || busy}
-            rows={3}
+            rows={2}
           />
-          <div>
-            <small>Enter 发送 · Shift+Enter 换行</small>
-            <button
-              type="button"
-              className="button primary-button"
-              disabled={!ready || busy || !draft.trim()}
-              onClick={() => void submitPrompt(draft)}
-            >
-              发送
-            </button>
-          </div>
         </footer>
+
+        {archiveDraft && currentContext.kind === "problem" && (
+          <div
+            className="agent-archive-modal"
+            role="presentation"
+            onMouseDown={() => setArchiveDraft(null)}
+          >
+            <section
+              className="agent-archive-dialog"
+              role="dialog"
+              aria-modal="true"
+              aria-label="归档解法笔记"
+              onMouseDown={(event) => event.stopPropagation()}
+            >
+              <header>
+                <div>
+                  <span>归档解法笔记</span>
+                  <strong>关联到题目：{currentContext.title}</strong>
+                </div>
+                <button
+                  type="button"
+                  className="icon-button"
+                  onClick={() => setArchiveDraft(null)}
+                  aria-label="关闭归档"
+                >
+                  <Icon name="close" size={15} />
+                </button>
+              </header>
+              <label>
+                <span>笔记标题</span>
+                <input
+                  type="text"
+                  value={archiveDraft.title}
+                  maxLength={120}
+                  onChange={(event) =>
+                    setArchiveDraft((current) =>
+                      current
+                        ? { ...current, title: event.target.value }
+                        : current,
+                    )
+                  }
+                />
+              </label>
+              <label className="agent-archive-content">
+                <span>笔记内容（Markdown）</span>
+                <textarea
+                  value={archiveDraft.content}
+                  rows={10}
+                  onChange={(event) =>
+                    setArchiveDraft((current) =>
+                      current
+                        ? { ...current, content: event.target.value }
+                        : current,
+                    )
+                  }
+                />
+              </label>
+              {archiveDraft.diagrams.length > 0 && (
+                <fieldset className="agent-archive-diagrams">
+                  <legend>附带图示（本地 draw.io）</legend>
+                  {archiveDraft.diagrams.map((diagram, index) => (
+                    <label key={`${diagram.title}-${index}`}>
+                      <input
+                        type="checkbox"
+                        checked={diagram.include}
+                        onChange={(event) =>
+                          setArchiveDraft((current) =>
+                            current
+                              ? {
+                                  ...current,
+                                  diagrams: current.diagrams.map(
+                                    (item, itemIndex) =>
+                                      itemIndex === index
+                                        ? {
+                                            ...item,
+                                            include: event.target.checked,
+                                          }
+                                        : item,
+                                  ),
+                                }
+                              : current,
+                          )
+                        }
+                      />
+                      <span>{diagram.title}</span>
+                    </label>
+                  ))}
+                </fieldset>
+              )}
+              <footer>
+                <button
+                  type="button"
+                  className="button secondary-button"
+                  onClick={() => setArchiveDraft(null)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="button primary-button"
+                  disabled={!archiveDraft.content.trim()}
+                  onClick={confirmArchive}
+                >
+                  归档到题目
+                </button>
+              </footer>
+            </section>
+          </div>
+        )}
       </aside>
       )}
       <nav className="agent-rail" aria-label="右侧工具窗口">

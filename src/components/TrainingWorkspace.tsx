@@ -20,6 +20,7 @@ import type {
 import { Icon } from "./Icon";
 import { JavaEditor } from "./JavaEditor";
 import { ProblemStatement } from "./ProblemStatement";
+import { SolutionNotesModal } from "./SolutionNotesModal";
 import { VisualTutorialModal } from "./VisualTutorialModal";
 import { VideoLessonModal } from "./VideoLessonModal";
 
@@ -47,6 +48,7 @@ type TrainingWorkspaceProps = {
   onOpenPatterns: (patternId?: string) => void;
   onNextTopic?: () => void;
   onAgentSurfaceChange?: (surface: AgentSurface | null) => void;
+  onDeleteArchivedNote?: (topicId: string, noteId: string) => void;
 };
 
 const steps: Array<{
@@ -145,6 +147,7 @@ export function TrainingWorkspace({
   onOpenPatterns,
   onNextTopic,
   onAgentSurfaceChange,
+  onDeleteArchivedNote,
 }: TrainingWorkspaceProps) {
   const draftStorageKey = editorDraftKey(topic.id, mode);
   const [code, setStoredCode] = usePersistentValue(
@@ -176,6 +179,8 @@ export function TrainingWorkspace({
   const [completed, setCompleted] = useState(false);
   const [visualOpen, setVisualOpen] = useState(false);
   const [videoOpen, setVideoOpen] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const archivedNotes = snapshot.archivedNotes[topic.id] ?? [];
   const [editorFontSize, setEditorFontSize] = usePersistentValue(
     "learning",
     `setting:${EDITOR_FONT_STORAGE_KEY}`,
@@ -566,6 +571,22 @@ export function TrainingWorkspace({
             >
               <Icon name="play" size={16} />
               视频讲解
+            </button>
+          )}
+          {(mode === "practice" || mockFinished) && (
+            <button
+              className="button secondary-button visual-tutorial-button solution-notes-button"
+              type="button"
+              onClick={() => setNotesOpen(true)}
+              title="查看从 AI 会话归档到这道题的解法笔记"
+            >
+              <Icon name="note" size={16} />
+              解法笔记
+              {archivedNotes.length > 0 && (
+                <span className="solution-notes-count">
+                  {archivedNotes.length}
+                </span>
+              )}
             </button>
           )}
           {mode === "mock" ? (
@@ -1175,6 +1196,18 @@ export function TrainingWorkspace({
         <VisualTutorialModal
           tutorial={visualTutorial}
           onClose={() => setVisualOpen(false)}
+        />
+      )}
+      {notesOpen && (
+        <SolutionNotesModal
+          topic={topic}
+          notes={archivedNotes}
+          onDelete={
+            onDeleteArchivedNote
+              ? (noteId) => onDeleteArchivedNote(topic.id, noteId)
+              : undefined
+          }
+          onClose={() => setNotesOpen(false)}
         />
       )}
       {videoOpen && (

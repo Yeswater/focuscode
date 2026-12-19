@@ -5,6 +5,7 @@ import {
   downloadDrawio,
   suggestsDrawioFilename,
 } from "../lib/drawio";
+import { DrawioFrame } from "./DrawioDiagram";
 import { Icon } from "./Icon";
 
 type VisualTutorialModalProps = {
@@ -18,6 +19,7 @@ export function VisualTutorialModal({
 }: VisualTutorialModalProps) {
   const [chapterIndex, setChapterIndex] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [drawioOpen, setDrawioOpen] = useState(false);
   const chapter = tutorial.chapters[chapterIndex];
   const xml = buildDrawioXml(tutorial);
 
@@ -25,14 +27,16 @@ export function VisualTutorialModal({
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      if (event.key !== "Escape") return;
+      if (drawioOpen) setDrawioOpen(false);
+      else onClose();
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", closeOnEscape);
     };
-  }, [onClose]);
+  }, [drawioOpen, onClose]);
 
   async function copyXml() {
     try {
@@ -113,7 +117,7 @@ export function VisualTutorialModal({
             <div className="visual-source-note">
               <Icon name="shield" size={16} />
               <p>
-                下载的 `.drawio` 可在 diagrams.net 打开，也可导入 Next AI Draw.io 继续用对话修改。
+                下载的 `.drawio` 可在本地 draw.io 画布中直接打开、拖拽编辑，也可用右侧 AI 教练生成新的图文题解。
               </p>
             </div>
           </aside>
@@ -214,20 +218,55 @@ export function VisualTutorialModal({
                   <Icon name="arrow" size={15} />
                 </button>
               ) : (
-                <a
+                <button
                   className="button primary-button"
-                  href="https://next-ai-drawio.jiang.jp/"
-                  target="_blank"
-                  rel="noreferrer"
+                  type="button"
+                  onClick={() => setDrawioOpen(true)}
                 >
-                  去 Next AI Draw.io 继续编辑
-                  <Icon name="external" size={15} />
-                </a>
+                  在本地 draw.io 中编辑
+                  <Icon name="arrow" size={15} />
+                </button>
               )}
             </footer>
           </article>
         </div>
       </section>
+      {drawioOpen && (
+        <section
+          className="visual-drawio-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`本地 draw.io：${tutorial.title}`}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          <header>
+            <div>
+              <span className="eyebrow">本地 draw.io · 可拖拽编辑</span>
+              <strong>{tutorial.title}</strong>
+            </div>
+            <div className="visual-head-actions">
+              <button
+                className="button secondary-button"
+                type="button"
+                onClick={() => download()}
+              >
+                下载 .drawio
+              </button>
+              <button
+                className="icon-button"
+                type="button"
+                onClick={() => setDrawioOpen(false)}
+                aria-label="关闭 draw.io 编辑器"
+              >
+                <Icon name="close" />
+              </button>
+            </div>
+          </header>
+          <div className="visual-drawio-dialog-frame">
+            <DrawioFrame xml={xml} editable />
+          </div>
+        </section>
+      )}
     </div>
   );
 }

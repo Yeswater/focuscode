@@ -123,6 +123,14 @@ export type AgentStoredEvent =
       options?: string[];
     }
   | {
+      type: "diagram";
+      id: string;
+      at: number;
+      callId: string;
+      title: string;
+      xml: string;
+    }
+  | {
       type: "turn";
       id: string;
       at: number;

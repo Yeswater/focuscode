@@ -182,31 +182,25 @@ test("proposal is stored as pending and never applied by the runtime", async () 
   assert.equal(context.code.includes("return new int[]{0, 1}"), false);
 });
 
-test("reference tools only exist in explicit solution mode", () => {
-  assert.equal(
-    agentToolDefinitions("coach", context).some(
-      (tool) => tool.name === "read_reference_section",
-    ),
-    false,
-  );
-  assert.equal(
-    agentToolDefinitions("solution", context).some(
-      (tool) => tool.name === "read_reference_section",
-    ),
-    true,
-  );
+test("problem tools include reference and draw_diagram without manual modes", () => {
+  const names = agentToolDefinitions(context).map((tool) => tool.name);
+  assert.equal(names.includes("read_reference_section"), true);
+  assert.equal(names.includes("draw_diagram"), true);
+  assert.equal(names.includes("run_samples"), true);
+  assert.equal(names.includes("propose_code_change"), true);
+  const system = buildAgentModelMessages(createSession(), createSurface())[0];
+  assert.equal(system.role, "system");
+  assert.match(system.content, /自动决定/);
+  assert.doesNotMatch(system.content, /当前是教练模式|当前是用户显式选择的题解模式/);
 });
 
 test("page context hides code tools and describes a read-only page", async () => {
   const pageSurface = createSurface({ getProblem: () => pageContext });
-  for (const mode of ["coach", "solution"] as const) {
-    const names = agentToolDefinitions(mode, pageContext).map(
-      (tool) => tool.name,
-    );
-    assert.equal(names.includes("run_samples"), false);
-    assert.equal(names.includes("propose_code_change"), false);
-    assert.equal(names.includes("read_reference_section"), false);
-  }
+  const pageNames = agentToolDefinitions(pageContext).map((tool) => tool.name);
+  assert.equal(pageNames.includes("run_samples"), false);
+  assert.equal(pageNames.includes("propose_code_change"), false);
+  assert.equal(pageNames.includes("read_reference_section"), false);
+  assert.equal(pageNames.includes("draw_diagram"), false);
   const pageSession: AgentSession = {
     ...createSession(),
     id: "session_page_1234",
@@ -223,7 +217,6 @@ test("page context hides code tools and describes a read-only page", async () =>
     call: { id: "call_bad", name: "run_samples", arguments: "{}" },
     context: pageContext,
     surface: pageSurface,
-    mode: "coach",
     signal: new AbortController().signal,
   });
   assert.equal(rejection.isError, true);
@@ -279,4 +272,85 @@ test("an already cancelled turn is persisted as cancelled without calling the mo
   const turn = session.events.at(-1);
   assert.equal(turn?.type, "turn");
   if (turn?.type === "turn") assert.equal(turn.status, "cancelled");
+});
+
+test("draw_diagram normalizes compact cells and stores a diagram event", async () => {
+  let step = 0;
+  const gateway: AgentModelGateway = async (request) => {
+    step += 1;
+    if (step === 1) {
+      return {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [
+          {
+            id: "call_draw",
+            name: "draw_diagram",
+            arguments: JSON.stringify({
+              title: "反转链表：保存 next",
+              xml: [
+                '<mxCell id="2" value="cur" style="rounded=1;" x="40" y="60" w="100" h="50"/>',
+                '<mxCell id="3" value="next" style="rounded=1;" x="200" y="60" w="100" h="50"/>',
+                '<mxCell id="4" value="cur.next" style="endArrow=block;" source="2" target="3"/>',
+              ].join("\n"),
+            }),
+          },
+        ],
+      };
+    }
+    const toolResult = request.messages.find((message) => message.role === "tool");
+    assert.match(toolResult?.content ?? "", /图示《反转链表：保存 next》已生成/);
+    return result("图中先保存 next，再改指针。");
+  };
+  const session = await runAgentTurn({
+    session: createSession(),
+    userText: "生成图文题解",
+    surface: createSurface(),
+    signal: new AbortController().signal,
+    gateway,
+    persist: async (value) => value,
+  });
+  const diagram = session.events.find((event) => event.type === "diagram");
+  assert.ok(diagram);
+  if (diagram?.type === "diagram") {
+    assert.equal(diagram.title, "反转链表：保存 next");
+    assert.match(diagram.xml, /<mxfile\b/);
+    assert.match(diagram.xml, /vertex="1" parent="1"/);
+    assert.match(diagram.xml, /source="2" target="3"/);
+    assert.match(diagram.xml, /<mxGeometry x="40" y="60" width="100" height="50"/);
+  }
+});
+
+test("draw_diagram rejects invalid XML and reports a tool error", async () => {
+  const execution = await executeAgentTool({
+    call: {
+      id: "call_bad_draw",
+      name: "draw_diagram",
+      arguments: JSON.stringify({ title: "空图", xml: "not xml" }),
+    },
+    context,
+    surface: createSurface(),
+    signal: new AbortController().signal,
+  });
+  assert.equal(execution.isError, true);
+  assert.equal(execution.diagram, undefined);
+  assert.match(execution.content, /图示 XML 无效/);
+});
+
+test("draw_diagram refuses script tags in labels", async () => {
+  const execution = await executeAgentTool({
+    call: {
+      id: "call_script",
+      name: "draw_diagram",
+      arguments: JSON.stringify({
+        title: "危险",
+        xml: '<mxCell id="2" value="<script>alert(1)</script>" x="0" y="0" w="80" h="40"/>',
+      }),
+    },
+    context,
+    surface: createSurface(),
+    signal: new AbortController().signal,
+  });
+  assert.equal(execution.isError, true);
+  assert.match(execution.content, /脚本/);
 });
