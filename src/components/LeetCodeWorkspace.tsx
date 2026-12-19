@@ -394,7 +394,10 @@ export function LeetCodeWorkspace({
                 <div
                   className="lc-problem-html"
                   dangerouslySetInnerHTML={{
-                    __html: sanitizeProblemHtml(detail.contentHtml),
+                    __html: sanitizeProblemHtml(
+                      detail.contentHtml,
+                      detail.externalUrl,
+                    ),
                   }}
                 />
               ) : (
@@ -410,7 +413,10 @@ export function LeetCodeWorkspace({
                     <p
                       key={index}
                       dangerouslySetInnerHTML={{
-                        __html: sanitizeProblemHtml(hint),
+                        __html: sanitizeProblemHtml(
+                          hint,
+                          detail.externalUrl,
+                        ),
                       }}
                     />
                   ))}

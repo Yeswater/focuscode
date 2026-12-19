@@ -3,6 +3,7 @@ mod auth;
 mod credentials;
 mod java;
 mod leetcode;
+mod links;
 mod media;
 mod nowcoder;
 mod runtime;
@@ -12,6 +13,16 @@ mod tts;
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
+            // 主窗口声明为 create: false，在这里创建以便挂上外链处理器。
+            if let Some(config) = app
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|window| window.label == "main")
+            {
+                links::build_main_window(app.handle(), config)?;
+            }
             nowcoder::cleanup_legacy_credentials(app.handle());
             if let Err(error) = auth::start_local_service(app.handle()) {
                 eprintln!("FocusCode 本机认证服务未启动：{error}");

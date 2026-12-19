@@ -92,6 +92,7 @@ npm run diagrams
 - 200 道题各自的六阶段视频脚本，以及 1080p 关键帧渲染；
 - 共享本机认证代理的 Origin、安装令牌、CSRF、能力白名单、并发、重启恢复与旧明文凭据迁移；
 - Agent Provider 配置、DeepSeek 仅 Key 默认值、切换 Provider 清理旧 Key、旧配置按域名迁移与未知 Provider 拒绝；
+- 题面 HTML 的链接处理：按原题地址补全、仅保留 http(s) 链接、统一在应用之外打开；
 - 间隔复习、就绪度与今日计划逻辑。
 
 ## 桌面版（Tauri 2 + Rust）
@@ -112,6 +113,8 @@ npm run desktop:build     # 生成可安装包；macOS 有证书时保留稳定�
 运行时优先查找随包 `src-tauri/resources/`，其次读取 `FOCUSCODE_JRE`、`FOCUSCODE_FFMPEG`、`FOCUSCODE_FFPROBE`、`FOCUSCODE_FONT`，最后回退系统 PATH。
 
 桌面窗口默认 1440×900，最小尺寸 1280×800。Tauri CSP 已允许 `https://player.bilibili.com` 的 iframe、LeetCode 头像域名、本机代理与神经语音接口。
+
+应用里的外部链接（题解、原题、B 站、Draw.io，以及题面 HTML 里的链接）一律在应用之外打开：桌面端由 Rust 创建主窗口并注册新窗口处理器，把 `target="_blank"` 与 `window.open` 交给系统默认浏览器，WebView 本身不会因为点击外链而整页跳走；浏览器预览下同样的链接在新标签页打开。前端在点击、右键、中键时把漏写 `target` 的外链统一规范成新窗口请求；题面 HTML 里的链接会按原题地址补全成绝对地址，并只保留 http(s) 链接。
 
 ### 桌面版 LeetCode 登录
 
