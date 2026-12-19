@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { Topic } from "../types";
+import { CodexSelect } from "./CodexSelect";
 import { Icon } from "./Icon";
 
 type MockSetupProps = {
@@ -57,20 +58,15 @@ export function MockSetup({ topics, recommended, onStart }: MockSetupProps) {
           <h2>选择本次模拟</h2>
 
           <label className="field-label" htmlFor="mock-topic">题目</label>
-          <div className="select-wrap">
-            <select
-              id="mock-topic"
-              value={topicId}
-              onChange={(event) => setTopicId(event.target.value)}
-            >
-              {topics.map((topic) => (
-                <option key={topic.id} value={topic.id}>
-                  {topic.title} · {topic.pattern} · {topic.difficulty}
-                </option>
-              ))}
-            </select>
-            <Icon name="chevron" size={16} />
-          </div>
+          <CodexSelect
+            id="mock-topic"
+            value={topicId}
+            options={topics.map((topic) => ({
+              value: topic.id,
+              label: `${topic.title} · ${topic.pattern} · ${topic.difficulty}`,
+            }))}
+            onChange={setTopicId}
+          />
           <div className="mock-topic-preview">
             <span>{selected.pattern}</span>
             <strong>{selected.title}</strong>

@@ -74,6 +74,7 @@ beforeEach(async () => {
   resetPersistenceQueueForTests();
   await deleteDatabase("focuscode-learning");
   await deleteDatabase("focuscode-cache");
+  await deleteDatabase("focuscode-agent");
 });
 
 test("旧版快照迁移时拆分学习记录与可删除生成缓存", async () => {
@@ -217,6 +218,31 @@ test("启动预取学习库后，设置与草稿可同步命中", async () => {
     (peekDocument("learning", "setting:editor.fontSize") as { value: number })
       .value,
     16,
+  );
+});
+
+test("教练会话使用独立存储区域，不混入学习快照或缓存", async () => {
+  await saveDocument("learning", "snapshot", { notes: { demo: "保留" } });
+  await saveDocument("agent", "session:demo-agent", {
+    schemaVersion: 1,
+    events: [{ type: "user", content: "给一个提示" }],
+  });
+  await saveDocument("cache", "generated", { studies: {} });
+
+  assert.deepEqual(
+    (await loadDocument("agent", "session:demo-agent")).value,
+    {
+      schemaVersion: 1,
+      events: [{ type: "user", content: "给一个提示" }],
+    },
+  );
+  assert.deepEqual((await loadDocument("learning", "snapshot")).value, {
+    notes: { demo: "保留" },
+  });
+  await clearArea("cache");
+  assert.notEqual(
+    (await loadDocument("agent", "session:demo-agent")).value,
+    null,
   );
 });
 

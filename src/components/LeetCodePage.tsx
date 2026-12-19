@@ -18,6 +18,7 @@ import {
 } from "../lib/leetcode-client";
 import type { LeetCodeSyncState } from "../lib/use-leetcode-sync";
 import type { LeetCodeTarget } from "../types";
+import { CodexSelect } from "./CodexSelect";
 import { Icon } from "./Icon";
 
 type LeetCodePageProps = {
@@ -322,6 +323,7 @@ export function LeetCodePage({
 
   return (
     <main className="page leetcode-page">
+      <div className="page-top-zone lc-top-zone">
       <header className="lc-list-head">
         <div className="lc-list-title">
           <span className="eyebrow">LeetCode CN · 全量题库</span>
@@ -433,8 +435,7 @@ export function LeetCodePage({
         )}
       </header>
 
-      <section className="panel lc-browser">
-        <header className="lc-toolbar">
+        <header className="lc-toolbar lc-filterbar">
           <div className="search-box lc-search">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <circle cx="10.5" cy="10.5" r="6.5" />
@@ -448,67 +449,67 @@ export function LeetCodePage({
               aria-label="搜索 LeetCode 题库"
             />
           </div>
-          <select
+          <CodexSelect
+            className="lc-filter-select"
             value={category}
-            onChange={(event) =>
-              changeFilter(() => setCategory(event.target.value))
+            options={CATEGORY_OPTIONS.map((item) => ({
+              value: item.value,
+              label: item.label,
+            }))}
+            onChange={(next) =>
+              changeFilter(() => setCategory(next))
             }
-            aria-label="题目分类"
+            ariaLabel="题目分类"
             title="题目分类"
-          >
-            {CATEGORY_OPTIONS.map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-          <select
+          />
+          <CodexSelect
+            className="lc-filter-select"
             value={difficulty}
-            onChange={(event) =>
-              changeFilter(() =>
-                setDifficulty(event.target.value as DifficultyFilter),
-              )
+            options={[
+              { value: "", label: "全部难度" },
+              { value: "Easy", label: "简单" },
+              { value: "Medium", label: "中等" },
+              { value: "Hard", label: "困难" },
+            ]}
+            onChange={(next) =>
+              changeFilter(() => setDifficulty(next as DifficultyFilter))
             }
-            aria-label="难度筛选"
+            ariaLabel="难度筛选"
             title="难度筛选"
-          >
-            <option value="">全部难度</option>
-            <option value="Easy">简单</option>
-            <option value="Medium">中等</option>
-            <option value="Hard">困难</option>
-          </select>
-          <select
+          />
+          <CodexSelect
+            className="lc-filter-select"
             value={status}
             disabled={!connected}
-            onChange={(event) =>
-              changeFilter(() =>
-                setStatus(event.target.value as StatusFilter),
-              )
+            options={[
+              { value: "", label: "全部状态" },
+              { value: "TO_DO", label: "未做" },
+              { value: "ATTEMPTED", label: "尝试过" },
+              { value: "SOLVED", label: "已通过" },
+            ]}
+            onChange={(next) =>
+              changeFilter(() => setStatus(next as StatusFilter))
             }
-            aria-label="完成状态筛选"
+            ariaLabel="完成状态筛选"
             title={connected ? "完成状态筛选" : "登录后可按完成状态筛选"}
-          >
-            <option value="">全部状态</option>
-            <option value="TO_DO">未做</option>
-            <option value="ATTEMPTED">尝试过</option>
-            <option value="SOLVED">已通过</option>
-          </select>
-          <select
+          />
+          <CodexSelect
+            className="lc-filter-select"
             value={sortKey}
-            onChange={(event) =>
-              changeFilter(() => setSortKey(event.target.value as SortKey))
+            options={SORT_OPTIONS.map((item) => ({
+              value: item.key,
+              label: item.label,
+            }))}
+            onChange={(next) =>
+              changeFilter(() => setSortKey(next as SortKey))
             }
-            aria-label="题目排序"
+            ariaLabel="题目排序"
             title="题目排序"
-          >
-            {SORT_OPTIONS.map((item) => (
-              <option key={item.key} value={item.key}>
-                {item.label}
-              </option>
-            ))}
-          </select>
+          />
         </header>
+      </div>
 
+      <section className="panel lc-browser">
         <div className="lc-result-meta">
           <div className="lc-result-summary">
             {loading && <span className="account-spinner" aria-hidden="true" />}

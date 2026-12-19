@@ -11,6 +11,7 @@ const LEARNING_DB: &str = "focuscode-learning.db";
 const LEARNING_BACKUP: &str = "focuscode-learning.backup.json";
 const RECOVERY_MARKER: &str = "focuscode-learning.recovery-needed";
 const CACHE_FILE: &str = "focuscode-cache.json";
+const AGENT_FILE: &str = "focuscode-agent.json";
 const LEGACY_SNAPSHOT: &str = "focuscode-snapshot.json";
 const BACKUP_VERSION: u64 = 1;
 
@@ -484,6 +485,97 @@ fn write_cache_document(
     atomic_write(&path, &raw)
 }
 
+fn load_agent_area(directory: &Path) -> Result<AreaLoadResponse, String> {
+    let path = directory.join(AGENT_FILE);
+    if !path.exists() {
+        return Ok(AreaLoadResponse {
+            documents: serde_json::Map::new(),
+            recovered: false,
+            message: None,
+        });
+    }
+    let parsed = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|value| value.get("documents").cloned());
+    match parsed {
+        Some(Value::Object(documents)) => Ok(AreaLoadResponse {
+            documents,
+            recovered: false,
+            message: None,
+        }),
+        _ => {
+            quarantine(&path, "corrupt");
+            Ok(AreaLoadResponse {
+                documents: serde_json::Map::new(),
+                recovered: true,
+                message: Some("教练会话数据损坏，已隔离并重新建立。".to_string()),
+            })
+        }
+    }
+}
+
+fn load_agent_document(directory: &Path, name: &str) -> Result<LoadResponse, String> {
+    let path = directory.join(AGENT_FILE);
+    if !path.exists() {
+        return Ok(LoadResponse {
+            value: None,
+            recovered: false,
+            message: None,
+        });
+    }
+    let parsed = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|value| value.get("documents").cloned());
+    match parsed {
+        Some(Value::Object(mut documents)) => Ok(LoadResponse {
+            value: documents.remove(name),
+            recovered: false,
+            message: None,
+        }),
+        _ => {
+            quarantine(&path, "corrupt");
+            Ok(LoadResponse {
+                value: None,
+                recovered: true,
+                message: Some("教练会话数据损坏，已隔离并重新建立。".to_string()),
+            })
+        }
+    }
+}
+
+fn write_agent_document(
+    directory: &Path,
+    name: &str,
+    value: Option<&Value>,
+) -> Result<(), String> {
+    let path = directory.join(AGENT_FILE);
+    let mut documents = match fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .and_then(|value| value.get("documents").cloned())
+    {
+        Some(Value::Object(documents)) => documents,
+        _ => serde_json::Map::new(),
+    };
+    match value {
+        Some(value) => {
+            documents.insert(name.to_string(), value.clone());
+        }
+        None => {
+            documents.remove(name);
+        }
+    }
+    let raw = serde_json::to_string_pretty(&json!({
+        "version": 1,
+        "savedAt": now_millis(),
+        "documents": documents,
+    }))
+    .map_err(|error| format!("序列化教练会话失败：{error}"))?;
+    atomic_write(&path, &raw)
+}
+
 #[tauri::command]
 pub fn load_area(app: AppHandle, area: String) -> Result<AreaLoadResponse, String> {
     let _guard = storage_lock();
@@ -491,6 +583,7 @@ pub fn load_area(app: AppHandle, area: String) -> Result<AreaLoadResponse, Strin
     match area.as_str() {
         "learning" => load_learning_area(&directory),
         "cache" => load_cache_area(&directory),
+        "agent" => load_agent_area(&directory),
         _ => Err(format!("未知存储区域：{area}")),
     }
 }
@@ -502,6 +595,7 @@ pub fn load_document(app: AppHandle, area: String, name: String) -> Result<LoadR
     match area.as_str() {
         "learning" => load_learning_document(&directory, &name),
         "cache" => load_cache_document(&directory, &name),
+        "agent" => load_agent_document(&directory, &name),
         _ => Err(format!("未知存储区域：{area}")),
     }
 }
@@ -518,6 +612,7 @@ pub fn save_document(
     match area.as_str() {
         "learning" => write_learning_document(&directory, &name, Some(&value)),
         "cache" => write_cache_document(&directory, &name, Some(&value)),
+        "agent" => write_agent_document(&directory, &name, Some(&value)),
         _ => Err(format!("未知存储区域：{area}")),
     }
 }
@@ -529,6 +624,7 @@ pub fn delete_document(app: AppHandle, area: String, name: String) -> Result<(),
     match area.as_str() {
         "learning" => write_learning_document(&directory, &name, None),
         "cache" => write_cache_document(&directory, &name, None),
+        "agent" => write_agent_document(&directory, &name, None),
         _ => Err(format!("未知存储区域：{area}")),
     }
 }

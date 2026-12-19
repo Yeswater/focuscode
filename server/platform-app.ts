@@ -11,6 +11,13 @@ import {
   migrateLegacyLeetCodeCredential,
   type AuthBackend,
 } from "./auth-service";
+import {
+  publicAgentConfig,
+  readAgentProviderConfig,
+  saveAgentProviderConfig,
+} from "./agent-config";
+import { streamOpenAiCompletion } from "./agent-provider";
+import type { AgentModelRequest } from "../src/agent/types";
 import { LocalAuthManager, resolveAllowedOrigins } from "./local-session";
 import {
   fetchNowCoderKnowledge,
@@ -190,7 +197,10 @@ export function createPlatformApp(options: PlatformAppOptions = {}) {
     }
     response.setHeader("access-control-allow-origin", origin);
     if (request.method === "OPTIONS") {
-      response.setHeader("access-control-allow-methods", "GET, POST, OPTIONS");
+      response.setHeader(
+        "access-control-allow-methods",
+        "GET, POST, PUT, OPTIONS",
+      );
       response.setHeader(
         "access-control-allow-headers",
         "authorization, content-type, x-focuscode-bootstrap, x-focuscode-csrf",
@@ -343,6 +353,100 @@ export function createPlatformApp(options: PlatformAppOptions = {}) {
       leetcode,
       nowcoder,
     });
+  });
+
+  app.get("/api/agent/config", (_request, response) => {
+    try {
+      response.json({
+        ok: true,
+        ...publicAgentConfig(readAgentProviderConfig()),
+      });
+    } catch (error) {
+      response.status(500).json(toErrorResponse(error));
+    }
+  });
+
+  app.put("/api/agent/config", (request, response) => {
+    try {
+      response.json({
+        ok: true,
+        ...saveAgentProviderConfig(
+          request.body as Record<string, unknown>,
+        ),
+      });
+    } catch (error) {
+      response.status(400).json(toErrorResponse(error));
+    }
+  });
+
+  app.post("/api/agent/complete", async (request, response) => {
+    let config;
+    try {
+      config = readAgentProviderConfig();
+      if (!config || !config.apiKey) {
+        response.status(400).json({
+          ok: false,
+          error: "尚未配置教练模型，请先在设置中填写接口、模型和 API Key。",
+        });
+        return;
+      }
+    } catch (error) {
+      response.status(500).json(toErrorResponse(error));
+      return;
+    }
+    const payload = request.body as Partial<AgentModelRequest>;
+    if (
+      !payload ||
+      typeof payload.requestId !== "string" ||
+      !Array.isArray(payload.messages) ||
+      !Array.isArray(payload.tools) ||
+      payload.messages.length > 200 ||
+      payload.tools.length > 30
+    ) {
+      response.status(400).json({ ok: false, error: "模型请求格式无效。" });
+      return;
+    }
+    const modelRequest: AgentModelRequest = {
+      requestId: payload.requestId,
+      messages: payload.messages,
+      tools: payload.tools,
+      maxOutputTokens:
+        typeof payload.maxOutputTokens === "number"
+          ? Math.max(64, Math.min(8192, Math.floor(payload.maxOutputTokens)))
+          : undefined,
+    };
+    response.status(200);
+    response.setHeader("content-type", "application/x-ndjson; charset=utf-8");
+    response.setHeader("cache-control", "no-store, no-transform");
+    response.setHeader("x-accel-buffering", "no");
+    response.flushHeaders();
+    const controller = new AbortController();
+    response.on("close", () => {
+      if (!response.writableEnded) controller.abort();
+    });
+    try {
+      await streamOpenAiCompletion(
+        modelRequest,
+        config,
+        (event) => {
+          if (!response.writableEnded) {
+            response.write(`${JSON.stringify(event)}\n`);
+          }
+        },
+        controller.signal,
+      );
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const message =
+        error instanceof Error ? error.message : "模型请求失败。";
+      if (!response.writableEnded) {
+        response.write(
+          `${JSON.stringify({ type: "error", message: message.slice(0, 500) })}\n`,
+        );
+      }
+    } finally {
+      if (!response.writableEnded) response.end();
+    }
   });
 
   app.post("/api/leetcode/login", async (request, response) => {

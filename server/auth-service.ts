@@ -123,7 +123,7 @@ export async function migrateLegacyLeetCodeCredential(
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return true;
     throw new AuthServiceError(
-      `旧凭据已导入系统凭据库，但删除明文文件失败：${
+      `旧凭据已导入 FocusCode 凭据存储，但删除明文文件失败：${
         error instanceof Error ? error.message : String(error)
       }`,
     );

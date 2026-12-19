@@ -14,6 +14,7 @@ import type {
   LeetCodeTarget,
   Topic,
 } from "../types";
+import { CodexSelect } from "./CodexSelect";
 import { Icon } from "./Icon";
 
 type Hot200ViewProps = {
@@ -37,6 +38,17 @@ const statusLabels: Record<Hot200Status, string> = {
   doing: "在练",
   done: "已通过",
 };
+
+const difficultyOptions = [
+  { value: "全部", label: "全部难度" },
+  { value: "Easy", label: "简单" },
+  { value: "Medium", label: "中等" },
+  { value: "Hard", label: "困难" },
+];
+
+const statusOptions = (Object.keys(statusLabels) as Hot200Status[]).map(
+  (value) => ({ value, label: statusLabels[value] }),
+);
 
 export function Hot200View({
   snapshot,
@@ -164,6 +176,7 @@ export function Hot200View({
 
   return (
     <main className="page hot200-page">
+      <div className="page-top-zone hot200-top-zone">
       <header className="page-heading hot200-heading">
         <div>
           <span className="eyebrow">LeetCode Hot 200 · 本地 Java 手撕</span>
@@ -204,58 +217,54 @@ export function Hot200View({
         </div>
       </section>
 
+        <header className="hot200-toolbar hot200-filterbar">
+          <div className="search-box hot200-search">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="10.5" cy="10.5" r="6.5" />
+              <path d="m16 16 5 5" />
+            </svg>
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜索题号、中文名、英文名或标签"
+              aria-label="搜索 Hot 200"
+            />
+          </div>
+          <CodexSelect
+            className="hot200-difficulty-select"
+            value={difficulty}
+            options={difficultyOptions}
+            onChange={(next) => setDifficulty(next as DifficultyFilter)}
+            ariaLabel="按难度筛选"
+          />
+          <div className="hot200-status-filter" aria-label="按状态筛选">
+            {(["all", "todo", "doing", "done"] as const).map((item) => (
+              <button
+                type="button"
+                key={item}
+                className={status === item ? "is-active" : ""}
+                onClick={() => setStatus(item)}
+              >
+                {item === "all" ? "全部" : statusLabels[item]}
+              </button>
+            ))}
+            {leetcodeAccount.connected && (
+              <button
+                type="button"
+                className={status === "lc-solved" ? "is-active" : ""}
+                onClick={() => setStatus("lc-solved")}
+                title="只看 LeetCode 平台已通过的题目"
+              >
+                平台已过
+              </button>
+            )}
+          </div>
+        </header>
+      </div>
+
       <div className="hot200-layout">
         <section className="hot200-browser panel">
-          <header className="hot200-toolbar">
-            <div className="search-box hot200-search">
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <circle cx="10.5" cy="10.5" r="6.5" />
-                <path d="m16 16 5 5" />
-              </svg>
-              <input
-                type="search"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="搜索题号、中文名、英文名或标签"
-                aria-label="搜索 Hot 200"
-              />
-            </div>
-            <select
-              value={difficulty}
-              onChange={(event) =>
-                setDifficulty(event.target.value as DifficultyFilter)
-              }
-              aria-label="按难度筛选"
-            >
-              <option value="全部">全部难度</option>
-              <option value="Easy">简单</option>
-              <option value="Medium">中等</option>
-              <option value="Hard">困难</option>
-            </select>
-            <div className="hot200-status-filter" aria-label="按状态筛选">
-              {(["all", "todo", "doing", "done"] as const).map((item) => (
-                  <button
-                    type="button"
-                    key={item}
-                    className={status === item ? "is-active" : ""}
-                    onClick={() => setStatus(item)}
-                  >
-                    {item === "all" ? "全部" : statusLabels[item]}
-                  </button>
-                ))}
-              {leetcodeAccount.connected && (
-                <button
-                  type="button"
-                  className={status === "lc-solved" ? "is-active" : ""}
-                  onClick={() => setStatus("lc-solved")}
-                  title="只看 LeetCode 平台已通过的题目"
-                >
-                  平台已过
-                </button>
-              )}
-            </div>
-          </header>
-
           <div className="hot200-result-meta">
             <span>
               找到 <strong>{filtered.length}</strong> 道题
@@ -317,22 +326,20 @@ export function Hot200View({
                     {problem.difficulty}
                   </span>
                   <span className="hot200-stage-label">{problem.stage}</span>
-                  <label className={`hot200-status is-${currentStatus}`}>
-                    <span className="sr-only">{problem.title} 学习状态</span>
-                    <select
+                  <div className={`hot200-status is-${currentStatus}`}>
+                    <CodexSelect
+                      compact
                       value={currentStatus}
-                      onChange={(event) =>
+                      options={statusOptions}
+                      onChange={(next) =>
                         onSetStatus(
                           problem.questionNumber,
-                          event.target.value as Hot200Status,
+                          next as Hot200Status,
                         )
                       }
-                    >
-                      <option value="todo">未开始</option>
-                      <option value="doing">在练</option>
-                      <option value="done">已通过</option>
-                    </select>
-                  </label>
+                      ariaLabel={`${problem.title} 学习状态`}
+                    />
+                  </div>
                   <div className="hot200-row-actions">
                     {localTopic && (
                       <button

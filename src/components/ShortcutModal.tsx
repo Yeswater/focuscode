@@ -20,8 +20,9 @@ export function ShortcutModal({ onClose }: ShortcutModalProps) {
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
   const mod = isMac ? "⌘" : "Ctrl";
   const alt = isMac ? "⌥" : "Alt";
-  const panelModifier = isMac ? "⌃" : "Ctrl";
   const enter = isMac ? "↵" : "Enter";
+  const agentPanelCombo = isMac ? ["⌃", "⌘", "B"] : ["Ctrl", "Alt", "B"];
+  const trainingPanelCombo = isMac ? ["⌃", "⌘", "T"] : ["Ctrl", "Alt", "T"];
 
   const groups: ShortcutGroup[] = [
     {
@@ -29,7 +30,8 @@ export function ShortcutModal({ onClose }: ShortcutModalProps) {
       items: [
         { label: "后退", combos: [[mod, "["]] },
         { label: "前进", combos: [[mod, "]"]] },
-        { label: "收起 / 展开左侧导航", combos: [[mod, "B"]] },
+        { label: "展开 / 收起左侧导航文字", combos: [[mod, "B"]] },
+        { label: "展开 / 收起右侧 AI 教练", combos: [agentPanelCombo] },
       ],
     },
     {
@@ -39,7 +41,7 @@ export function ShortcutModal({ onClose }: ShortcutModalProps) {
         { label: "收起 / 展开运行结果", combos: [[mod, "J"]] },
         {
           label: "收起 / 展开右侧训练步骤",
-          combos: [[panelModifier, "⌘", "B"]],
+          combos: [trainingPanelCombo],
         },
         {
           label: "缩小 / 放大编辑区字号",

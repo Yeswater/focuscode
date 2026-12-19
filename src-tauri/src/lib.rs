@@ -1,3 +1,4 @@
+mod agent;
 mod auth;
 mod credentials;
 mod java;
@@ -21,6 +22,10 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            agent::agent_get_config,
+            agent::agent_save_config,
+            agent::agent_complete,
+            agent::agent_cancel,
             storage::load_area,
             storage::load_document,
             storage::save_document,

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { AgentSurface } from "./agent/surface";
+import { AgentPanel } from "./components/AgentPanel";
+import { BrandMark } from "./components/BrandMark";
 import { topics } from "./data/topics";
-import { GoalModal } from "./components/GoalModal";
 import { HomeView } from "./components/HomeView";
 import { Hot200View } from "./components/Hot200View";
 import { LeetCodePage } from "./components/LeetCodePage";
@@ -10,8 +12,13 @@ import { NowCoderPage } from "./components/NowCoderPage";
 import { NowCoderWorkspace } from "./components/NowCoderWorkspace";
 import { PatternsView } from "./components/PatternsView";
 import { PlatformView } from "./components/PlatformView";
+import {
+  SettingsModal,
+  type SettingsCategory,
+} from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { ShortcutModal } from "./components/ShortcutModal";
+import { StatusBar } from "./components/StatusBar";
 import { StorageNotice } from "./components/StorageNotice";
 import {
   TrainingWorkspace,
@@ -43,8 +50,16 @@ import {
 import { isTauriRuntime } from "./lib/runtime";
 import {
   booleanCodec,
+  createJsonCodec,
   usePersistentValue,
 } from "./lib/persistent-value";
+import {
+  DEFAULT_THEME,
+  THEME_STORAGE_KEY,
+  applyTheme,
+  cacheTheme,
+  normalizeTheme,
+} from "./lib/theme";
 import { useLeetCodeSync } from "./lib/use-leetcode-sync";
 import {
   getDueTopics,
@@ -76,7 +91,8 @@ type AppLocation = {
   nowcoderTarget?: NowCoderProblemTarget;
 };
 
-const SIDEBAR_STORAGE_KEY = "focuscode.sidebar.collapsed";
+const SIDEBAR_STORAGE_KEY = "focuscode.navRail.collapsed";
+const themeCodec = createJsonCodec(normalizeTheme);
 
 function createInitialLocation(): AppLocation {
   return {
@@ -162,7 +178,7 @@ export default function App() {
   if (!ready) {
     return (
       <div className="app-boot-screen" role="status">
-        <span>F</span>
+        <BrandMark size={46} />
         <strong>FocusCode</strong>
         <small>正在准备本地数据...</small>
       </div>
@@ -190,14 +206,26 @@ function AppContent() {
   const [sidebarCollapsed, setSidebarCollapsed] = usePersistentValue(
     "learning",
     `setting:${SIDEBAR_STORAGE_KEY}`,
+    true,
+    booleanCodec(),
+  );
+  const [agentCollapsed, setAgentCollapsed] = usePersistentValue(
+    "learning",
+    "setting:focuscode.agentPanel.collapsed",
     false,
     booleanCodec(),
-    {
-      legacyLocalStorage: true,
-      legacyKey: SIDEBAR_STORAGE_KEY,
-    },
   );
-  const [goalOpen, setGoalOpen] = useState(false);
+  const [theme, setTheme] = usePersistentValue(
+    "learning",
+    `setting:${THEME_STORAGE_KEY}`,
+    DEFAULT_THEME,
+    themeCodec,
+  );
+  const [activeAgentSurface, setActiveAgentSurface] =
+    useState<AgentSurface | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsCategory, setSettingsCategory] =
+    useState<SettingsCategory>("agent");
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [leetcodeAccount, setLeetcodeAccount] = useState<LeetCodeAccount>(
     disconnectedLeetCodeAccount,
@@ -223,6 +251,16 @@ function AppContent() {
     : "anonymous";
   const previousLeetcodeScopeRef = useRef(leetcodeScope);
   const previousNowCoderScopeRef = useRef(nowCoderScope);
+
+  useEffect(() => {
+    applyTheme(theme);
+    cacheTheme(theme);
+  }, [theme]);
+
+  function openSettings(category?: SettingsCategory) {
+    if (category) setSettingsCategory(category);
+    setSettingsOpen(true);
+  }
 
   useEffect(() => {
     const previous = previousLeetcodeScopeRef.current;
@@ -552,7 +590,7 @@ function AppContent() {
         setLeetcodeAccount(state.account);
         if (state.account.connected) {
           setLeetcodeLoginBusy(false);
-          setLeetcodeLoginMessage("登录成功，会话已保存到系统凭据库。");
+          setLeetcodeLoginMessage("登录成功，会话已保存到本机凭据文件。");
           loginPollRef.current = null;
           return;
         }
@@ -662,7 +700,7 @@ function AppContent() {
         setNowCoderAccount(state.account);
         if (state.account.connected) {
           setNowCoderLoginBusy(false);
-          setNowCoderLoginMessage("登录成功，会话已保存到系统凭据库。");
+          setNowCoderLoginMessage("登录成功，会话已保存到本机凭据文件。");
           nowCoderLoginPollRef.current = null;
           return;
         }
@@ -770,6 +808,7 @@ function AppContent() {
   useEffect(() => {
     function handleGlobalShortcut(event: KeyboardEvent) {
       if (event.defaultPrevented) return;
+      const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
       const modifier = event.metaKey || event.ctrlKey;
       const singlePrimaryModifier = event.metaKey !== event.ctrlKey;
       if (
@@ -783,6 +822,20 @@ function AppContent() {
         setSidebarCollapsed((current) => !current);
         return;
       }
+      const rightPanelShortcut = isMac
+        ? event.metaKey && event.ctrlKey && !event.altKey
+        : event.ctrlKey && event.altKey && !event.metaKey;
+      if (
+        rightPanelShortcut &&
+        !event.shiftKey &&
+        !event.repeat &&
+        (event.code === "KeyB" || event.key.toLowerCase() === "b")
+      ) {
+        if (document.querySelector('[aria-modal="true"]')) return;
+        event.preventDefault();
+        setAgentCollapsed((current) => !current);
+        return;
+      }
       if (
         modifier &&
         !event.altKey &&
@@ -791,7 +844,7 @@ function AppContent() {
       ) {
         event.preventDefault();
         if (event.repeat) return;
-        setGoalOpen((current) => {
+        setSettingsOpen((current) => {
           if (current) return false;
           if (document.querySelector('[aria-modal="true"]')) return current;
           return true;
@@ -862,6 +915,97 @@ function AppContent() {
     return () => window.removeEventListener("keydown", handleGlobalShortcut);
   }, []);
 
+  const pageTitle =
+    view === "home"
+      ? "今日计划"
+      : view === "hot200"
+        ? "Hot 200"
+        : view === "leetcode"
+          ? leetcodeTarget?.title ?? "LeetCode 题库"
+          : view === "nowcoder"
+            ? nowcoderTarget?.title ?? "牛客题库"
+            : view === "practice" || view === "mock"
+              ? activeTopic.title
+              : view === "patterns"
+                ? patternSelection
+                  ? `题型速查 · ${patternSelection}`
+                  : "题型速查"
+                : "讲解工坊";
+  const progressItems = Object.values(snapshot.progress);
+  const attemptedCount = progressItems.filter((item) => item.attempts > 0).length;
+  const masteredCount = progressItems.filter(
+    (item) => item.status === "mastered",
+  ).length;
+  const pageSummary = [
+    `当前 tab：${pageTitle}`,
+    `学习目标：${snapshot.profile.targetDays} 天，每天 ${snapshot.profile.dailyMinutes} 分钟，当前阶段 ${snapshot.profile.level}`,
+    `学习概况：已练习 ${attemptedCount}/${topics.length} 题，掌握 ${masteredCount} 题，到期复习 ${dueTopics.length} 题，面试就绪度 ${readiness.score}`,
+    `训练记录：完成 ${snapshot.sessions.length} 次训练，连续学习 ${snapshot.streakDays} 天，累计专注 ${Math.round(snapshot.totalFocusSeconds / 60)} 分钟`,
+    view === "leetcode"
+      ? `LeetCode：${leetcodeAccount.connected ? `已连接 ${leetcodeAccount.username ?? "账号"}` : "未连接"}，同步已解决 ${leetcodeSync.solved.size} 题，尝试过 ${leetcodeSync.attempted.size} 题`
+      : view === "nowcoder"
+        ? `牛客：${nowCoderAccount.connected ? `已连接 ${nowCoderAccount.username ?? "账号"}` : "未连接"}`
+        : view === "hot200"
+          ? `Hot 200：已完成 ${Object.values(snapshot.hot200Progress).filter((status) => status === "done").length} 题`
+          : "",
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const fallbackAgentSurface: AgentSurface = {
+    getProblem: () => ({
+      kind: "page",
+      platform: "local",
+      topicId: `page:${view}`,
+      title: pageTitle,
+      difficulty: "",
+      pattern: "应用页面",
+      prompt: pageSummary,
+      clarifyQuestions: [],
+      starterCode: "",
+      code: "",
+      revision: 0,
+      lastRun: null,
+      capabilities: {
+        localRun: false,
+        applyEdit: false,
+        referenceSolution: false,
+      },
+    }),
+    runSamples: async () => {
+      throw new Error("当前页面没有可运行的本地题目代码。");
+    },
+    getHistory: () => ({
+      progress: null,
+      recentSessions: [...snapshot.sessions]
+        .sort((left, right) => right.completedAt - left.completedAt)
+        .slice(0, 5)
+        .map((session) => ({
+          kind: session.kind,
+          passed: session.passed,
+          durationSeconds: session.durationSeconds,
+          rating: session.rating,
+          completedAt: session.completedAt,
+        })),
+      needsReview: snapshot.failedReviewIds.length > 0,
+      note: null,
+    }),
+    getReference: () => null,
+    applyProposal: () => ({
+      status: "error",
+      message: "请返回对应题目训练页后再应用这份代码提案。",
+    }),
+    undoProposal: () => ({
+      status: "error",
+      message: "请返回对应题目训练页后再撤销这次修改。",
+    }),
+  };
+  const resolvedAgentSurface =
+    (view === "practice" || (view === "mock" && mockActive)) &&
+    activeAgentSurface
+      ? activeAgentSurface
+      : fallbackAgentSurface;
+  const agentContextTitle = resolvedAgentSurface.getProblem().title;
+
   return (
     <div
       className={`app-shell ${
@@ -877,10 +1021,13 @@ function AppContent() {
         readiness={readiness.score}
         onToggleCollapsed={() => setSidebarCollapsed((current) => !current)}
         onNavigate={navigate}
-        onOpenGoal={() => setGoalOpen(true)}
+        onOpenLearningSettings={() => openSettings("learning")}
+        onOpenAccountSettings={() => openSettings("accounts")}
       />
 
-      <div className="app-content">
+      <div className="app-workspace">
+        <div className="app-content">
+          <div className="app-main-view">
         {view === "home" && (
           <HomeView
             snapshot={snapshot}
@@ -890,7 +1037,7 @@ function AppContent() {
             dueTopics={dueTopics}
             onStartTopic={startTopic}
             onOpenPatterns={openPatterns}
-            onOpenGoal={() => setGoalOpen(true)}
+            onOpenGoal={() => openSettings("learning")}
           />
         )}
 
@@ -930,7 +1077,7 @@ function AppContent() {
               leetcodeAccount={leetcodeAccount}
               leetcodeSync={leetcodeSync}
               onOpenProblem={openLeetCodeProblem}
-              onOpenSettings={() => setGoalOpen(true)}
+              onOpenSettings={() => openSettings("accounts")}
             />
           ))}
 
@@ -989,6 +1136,7 @@ function AppContent() {
             onSaveVideo={saveVideo}
             onOpenPatterns={openPatterns}
             onNextTopic={nextTopic}
+            onAgentSurfaceChange={setActiveAgentSurface}
           />
         )}
 
@@ -1017,6 +1165,7 @@ function AppContent() {
               onComplete={completeTraining}
               onSaveVideo={saveVideo}
               onOpenPatterns={openPatterns}
+              onAgentSurfaceChange={setActiveAgentSurface}
             />
           ) : (
             <MockSetup
@@ -1043,10 +1192,34 @@ function AppContent() {
             onSaveVideo={saveVideo}
           />
         )}
+          </div>
+
+          <AgentPanel
+            contextTitle={agentContextTitle}
+            surface={resolvedAgentSurface}
+            collapsed={agentCollapsed}
+            onToggleCollapsed={() =>
+              setAgentCollapsed((current) => !current)
+            }
+            onOpenModelSettings={() => openSettings("agent")}
+            onOpenSettings={() => openSettings()}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+          />
+        </div>
+        <StatusBar
+          readiness={readiness.score}
+          focusMinutes={Math.round(snapshot.totalFocusSeconds / 60)}
+          runtimeLabel={isTauriRuntime() ? "桌面端" : "浏览器预览"}
+          onOpenShortcuts={() => setShortcutsOpen(true)}
+        />
       </div>
 
-      {goalOpen && (
-        <GoalModal
+      {settingsOpen && (
+        <SettingsModal
+          category={settingsCategory}
+          onCategoryChange={setSettingsCategory}
+          theme={theme}
+          onThemeChange={setTheme}
           profile={snapshot.profile}
           leetcodeAccount={leetcodeAccount}
           nowCoderAccount={nowCoderAccount}
@@ -1057,8 +1230,12 @@ function AppContent() {
           nowCoderLoginMessage={nowCoderLoginMessage}
           nowCoderRestoreBusy={nowCoderRestoreBusy}
           generatedAssetCount={storage.generatedAssetCount}
-          onClose={() => setGoalOpen(false)}
+          onClose={() => setSettingsOpen(false)}
           onSave={updateProfile}
+          onOpenShortcuts={() => {
+            setSettingsOpen(false);
+            setShortcutsOpen(true);
+          }}
           onRefreshLeetcodeAccount={refreshLeetcodeAccount}
           onRestoreLeetcode={() => void handleRestoreLeetcode()}
           onLoginLeetcode={() => void handleLoginLeetcode()}

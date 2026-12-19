@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import type { AgentSurface } from "../agent/surface";
 import { getVisualTutorial } from "../data/visualTutorials";
 import { runJavaSolution } from "../lib/java-runner-client";
 import {
@@ -45,6 +46,7 @@ type TrainingWorkspaceProps = {
   onSaveVideo: (video: VideoAsset) => void;
   onOpenPatterns: (patternId?: string) => void;
   onNextTopic?: () => void;
+  onAgentSurfaceChange?: (surface: AgentSurface | null) => void;
 };
 
 const steps: Array<{
@@ -142,9 +144,10 @@ export function TrainingWorkspace({
   onSaveVideo,
   onOpenPatterns,
   onNextTopic,
+  onAgentSurfaceChange,
 }: TrainingWorkspaceProps) {
   const draftStorageKey = editorDraftKey(topic.id, mode);
-  const [code, setCode] = usePersistentValue(
+  const [code, setStoredCode] = usePersistentValue(
     "learning",
     `draft:${draftStorageKey}`,
     topic.starterCode,
@@ -195,6 +198,25 @@ export function TrainingWorkspace({
       legacyKey: TRAINING_PANEL_STORAGE_KEY,
     },
   );
+  const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+  const trainingPanelShortcutLabel = isMac ? "⌃⌘T" : "Ctrl+Alt+T";
+  const codeRef = useRef(code);
+  const codeRevisionRef = useRef(0);
+  const resultRef = useRef(result);
+  const snapshotRef = useRef(snapshot);
+  const agentSurfaceRef = useRef<AgentSurface | null>(null);
+
+  useEffect(() => {
+    codeRef.current = code;
+  }, [code]);
+  resultRef.current = result;
+  snapshotRef.current = snapshot;
+
+  function updateCode(next: string) {
+    codeRef.current = next;
+    codeRevisionRef.current += 1;
+    setStoredCode(next);
+  }
 
   const limitSeconds =
     mode === "mock"
@@ -268,7 +290,6 @@ export function TrainingWorkspace({
     function handleWorkspaceShortcut(event: KeyboardEvent) {
       if (
         event.defaultPrevented ||
-        event.altKey ||
         event.shiftKey ||
         document.querySelector('[aria-modal="true"]')
       ) {
@@ -277,17 +298,20 @@ export function TrainingWorkspace({
       const key = event.key.toLowerCase();
       if (
         (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
         (event.code === "KeyJ" || key === "j")
       ) {
         event.preventDefault();
         if (!event.repeat) setConsoleOpen((current) => !current);
         return;
       }
+      const trainingPanelShortcut = isMac
+        ? event.metaKey && event.ctrlKey && !event.altKey
+        : event.ctrlKey && event.altKey && !event.metaKey;
       if (
-        event.metaKey &&
-        event.ctrlKey &&
+        trainingPanelShortcut &&
         !event.repeat &&
-        (event.code === "KeyB" || key === "b")
+        (event.code === "KeyT" || key === "t")
       ) {
         event.preventDefault();
         setTrainingPanelCollapsed((current) => !current);
@@ -355,10 +379,131 @@ export function TrainingWorkspace({
   }
 
   function resetCode() {
-    setCode(topic.starterCode);
+    updateCode(topic.starterCode);
     setResult(null);
     setSelectedCase(0);
   }
+
+  if (!agentSurfaceRef.current) {
+    agentSurfaceRef.current = {
+      getProblem: () => ({
+        kind: "problem",
+        platform: "local",
+        topicId: topic.id,
+        title: topic.title,
+        difficulty: topic.difficulty,
+        pattern: topic.pattern,
+        prompt: topic.prompt,
+        clarifyQuestions: topic.clarifyQuestions,
+        starterCode: topic.starterCode,
+        code: codeRef.current,
+        revision: codeRevisionRef.current,
+        lastRun: resultRef.current,
+        capabilities: {
+          localRun: Boolean(topic.judge && topic.tests?.length),
+          applyEdit: true,
+          referenceSolution: true,
+        },
+      }),
+      runSamples: async (candidate) => {
+        const nextResult = await runJavaSolution(topic, candidate);
+        if (codeRef.current === candidate) {
+          setResult(nextResult);
+          const firstFailed = nextResult.cases.findIndex((item) => !item.passed);
+          setSelectedCase(firstFailed >= 0 ? firstFailed : 0);
+          setConsoleOpen(true);
+        }
+        return nextResult;
+      },
+      getHistory: () => {
+        const snapshot = snapshotRef.current;
+        const progress = snapshot.progress[topic.id];
+        return {
+          progress: progress
+            ? {
+                status: progress.status,
+                attempts: progress.attempts,
+                passes: progress.passes,
+                confidence: progress.confidence,
+                nextReviewAt: progress.nextReviewAt,
+              }
+            : null,
+          recentSessions: snapshot.sessions
+            .filter((session) => session.topicId === topic.id)
+            .sort((left, right) => right.completedAt - left.completedAt)
+            .slice(0, 5)
+            .map((session) => ({
+              kind: session.kind,
+              passed: session.passed,
+              durationSeconds: session.durationSeconds,
+              rating: session.rating,
+              completedAt: session.completedAt,
+            })),
+          needsReview: snapshot.failedReviewIds.includes(topic.id),
+          note: snapshot.notes[topic.id] || null,
+        };
+      },
+      getReference: (section) => {
+        if (section === "approach") {
+          return [
+            topic.approachTitle,
+            ...topic.approachSteps,
+            "口述表达：",
+            ...topic.oralPitch,
+          ].join("\n");
+        }
+        if (section === "complexity") {
+          return `时间复杂度：${topic.timeComplexity}\n空间复杂度：${topic.spaceComplexity}`;
+        }
+        if (section === "pitfalls") {
+          return topic.pitfalls.join("\n");
+        }
+        return topic.canonicalSolution;
+      },
+      applyProposal: (proposal) => {
+        if (proposal.topicId && proposal.topicId !== topic.id) {
+          return {
+            status: "error",
+            message: "这份提案属于另一道题，请返回原题后再应用。",
+          };
+        }
+        if (codeRef.current !== proposal.baseCode) {
+          return {
+            status: "conflict",
+            message: "当前代码已在本轮分析后发生变化，这份提案不会覆盖新代码。",
+          };
+        }
+        updateCode(proposal.proposedCode);
+        setResult(null);
+        setSelectedCase(0);
+        return { status: "applied" };
+      },
+      undoProposal: (proposal) => {
+        if (proposal.topicId && proposal.topicId !== topic.id) {
+          return {
+            status: "error",
+            message: "这份提案属于另一道题，请返回原题后再撤销。",
+          };
+        }
+        if (codeRef.current !== proposal.proposedCode) {
+          return {
+            status: "conflict",
+            message: "应用后代码又被修改过，无法安全撤销到提案之前的版本。",
+          };
+        }
+        updateCode(proposal.baseCode);
+        setResult(null);
+        setSelectedCase(0);
+        return { status: "undone" };
+      },
+    };
+  }
+
+  useEffect(() => {
+    const surface = agentSurfaceRef.current;
+    if (surface) onAgentSurfaceChange?.(surface);
+    return () => onAgentSurfaceChange?.(null);
+  }, [onAgentSurfaceChange]);
 
   return (
     <main className="workspace-page">
@@ -550,7 +695,7 @@ export function TrainingWorkspace({
           <JavaEditor
             id="code-editor"
             value={code}
-            onChange={setCode}
+            onChange={updateCode}
             onRun={() => void runTests()}
             fontSize={editorFontSize}
             ariaLabel="代码编辑器"
@@ -706,7 +851,7 @@ export function TrainingWorkspace({
               type="button"
               onClick={() => setTrainingPanelCollapsed(false)}
               aria-label="展开训练步骤"
-              title="展开训练步骤 (Ctrl+⌘B)"
+              title={`展开训练步骤 (${trainingPanelShortcutLabel})`}
             >
               <Icon name="chevron" size={15} />
               <span>训练步骤</span>
@@ -723,7 +868,7 @@ export function TrainingWorkspace({
               type="button"
               onClick={() => setTrainingPanelCollapsed(true)}
               aria-label="收起训练步骤"
-              title="收起训练步骤 (Ctrl+⌘B)"
+              title={`收起训练步骤 (${trainingPanelShortcutLabel})`}
             >
               <Icon name="chevron" size={15} />
             </button>
