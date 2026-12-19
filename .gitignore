@@ -1,0 +1,16 @@
+work/
+.cache/
+node_modules/
+dist/
+exports/
+focuscode-data.json
+*.tsbuildinfo
+.DS_Store
+.env
+.env.*
+src-tauri/target/
+src-tauri/gen/
+src-tauri/resources/jre/
+src-tauri/resources/ffmpeg/
+src-tauri/resources/fonts/
+*.local.json

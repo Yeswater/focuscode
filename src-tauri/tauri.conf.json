@@ -1,0 +1,49 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "FocusCode",
+  "version": "0.6.0",
+  "identifier": "com.focuscode.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "FocusCode · 算法面试训练",
+        "width": 1440,
+        "height": 900,
+        "minWidth": 1280,
+        "minHeight": 800,
+        "resizable": true,
+        "fullscreen": false,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self' customprotocol: asset:; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:8787 https://player.bilibili.com https://api.openai.com https://*.tts.speech.microsoft.com; img-src 'self' asset: http://asset.localhost data: blob: https://leetcode.cn https://*.leetcode.cn https://leetcode.com https://*.leetcode.com; media-src 'self' asset: http://asset.localhost blob: http://127.0.0.1:8787; frame-src https://player.bilibili.com; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'",
+      "assetProtocol": {
+        "enable": true,
+        "scope": ["$APPDATA/**"]
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Education",
+    "shortDescription": "200 道算法高频题本地手撕与讲解",
+    "longDescription": "FocusCode 提供 200 道算法高频题的 Java 本地判题、逐题图文教程与视频讲解。",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": ["resources/**/*"]
+  }
+}

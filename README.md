@@ -1,0 +1,167 @@
+# FocusCode
+
+面向算法笔试与面试手撕的本机优先训练工作台。核心流程是：
+
+> 今日推荐 → 读题澄清 → 口述思路 → 限时编码 → Java 本地判题 → 逐题图文 / 视频 → 复盘评分 → 间隔复习
+
+## 已实现能力
+
+- **完整 Hot 200 本地题库**：200 道题全部可以在 App 内手撕，不再只有 10 道本地题。
+  - 每题都有独立重写的中文题面摘要、Java 起始模板、Java 参考实现、本地测试用例与判题配置。
+  - 生成题库时，脚本会实际编译并运行 200 份 Java 参考解，以真实输出校验用例：`200/200 validated, 0 failures`。
+  - 4 道 LeetCode 会员题（#269、#323、#1135、#261）在题单和训练页醒目标记“LeetCode 会员题 · 本地自建题面与用例”，同样支持完整本地手撕。
+- **本地 Java 判题**：训练页使用 Java 21，支持普通方法、设计题、Codec、LCA、链表环/相交链表，以及浮点误差、无序集合、拓扑序等比较规则。
+  - Web 版通过只监听 `127.0.0.1:8787` 的本机代理调用系统 JDK。
+  - 桌面版由 Rust 直接调用随包 JRE；编译与运行均有超时、内存、源码体积和输出大小限制。
+- **逐题图文教程**：200 道题全部内置四章图文讲解，按题型区分模型、推演、Java 实现与边界章节；章节包含样例输入/输出、状态卡片、易错点、复杂度与完整 Java 代码。
+  - 每题可导出标准 `.drawio`；`npm run diagrams` 会生成 200 个文件、共 800 页，位于 `exports/diagrams/`。
+- **讲解视频 + B 站优先策略**：
+  - 在 `src/data/bilibiliVideos.ts` 回填 BV 号后，题目页优先用 B 站 iframe 播放。
+  - 没有 BV 号、离线或用户切换时，使用本机缓存 MP4；不存在时可在弹窗内一键生成并缓存。
+  - 本机视频为 1920×1080 / 30fps、H.264 High + AAC、六阶段教学分镜、逐句 TTS、同步字幕。桌面端采用双栏讲解卡：左侧逐句精讲，右侧按分镜显示状态推演、三个抓手、Java 片段或易错点清单；智能换行避免公式与标点断裂。
+  - 桌面端生成命令在异步任务中执行，不会阻塞窗口；产物缓存于应用数据目录的 `videos/`，Web 端缓存于 `exports/videos/`。
+- **单屏稳定 UI**：以 1440×900 为设计基准，最低适配 1280×800；应用壳固定为 `100vh`，移除平滑滚动与整页滚动。题库列表、训练面板、教程与视频区域各自在固定网格内滚动，页面不跳动。
+- **专注式快捷键与账号入口**：`⌘/Ctrl+,` 打开或再次关闭设置，`⌘/Ctrl+/` 查看快捷键；设置内可登录 LeetCode 并查看头像、用户名与会员状态，左下角同步展示账号信息，未登录时显示设置按钮。
+- **模拟面试、题型速查、间隔复习、面试就绪度、学习记录**：沿用并接入 200 题题库。
+- **Tauri 2 + Rust 桌面版**：React 只负责 UI，不携带 Node runtime；Rust 负责学习记录存储、Java 判题、ffmpeg 视频/音频、TTS 请求与文件管理。
+
+## 下载安装
+
+- [GitHub Releases](https://github.com/Yeswater/focuscode/releases) 提供 macOS（Apple Silicon）DMG 与 Windows（x64）EXE / MSI 安装包。
+- macOS：打开 `.dmg`，将 FocusCode 拖入 Applications。当前 macOS 包为本地开发签名（ad-hoc，未公证），首次启动若被 Gatekeeper 拦截，请右键应用选择“打开”。
+- Windows：运行 `*-setup.exe`（推荐）或 `.msi` 安装包。
+
+## 快速开始
+
+```bash
+npm install
+npm run dev
+```
+
+打开终端输出的本地地址。要使用 Java 判题、本机视频生成和外部平台同步，请另开终端：
+
+```bash
+npm run proxy
+```
+
+代理只监听 `127.0.0.1:8787`。判题接口为 `POST /api/judge/java`。
+
+## 校验与构建
+
+```bash
+npm run typecheck
+npm test
+npm run build
+npm run diagrams
+```
+
+`npm test` 覆盖：
+
+- Hot 200 的 200 道题唯一性、五阶段题量、付费标记与 200 个本地映射；
+- 200 道题的 Java 判题配置、非空用例与 Java 参考解抽样实跑（设计题、树、图、Codec、二分等）；
+- 200 套四章图文教程与 800 页 draw.io 结构；
+- 200 道题各自的六阶段视频脚本，以及 1080p 关键帧渲染；
+- 间隔复习、就绪度与今日计划逻辑。
+
+## 桌面版（Tauri 2 + Rust）
+
+```bash
+npm run desktop:runtime   # 为当前平台准备精简 JRE、ffmpeg/ffprobe 与中文字体
+npm run desktop:check     # cargo check
+npm run desktop:dev       # 开发运行
+npm run desktop:build     # 生成可安装包，并自动固定 macOS 本机免费签名
+```
+
+`desktop:runtime` 会：
+
+1. 用 JDK 的 `jlink` 生成精简运行时（包含 `jdk.compiler`，所以 `javac` 也可用）；
+2. 从 `ffmpeg-static` / `ffprobe-static` 复制当前平台静态二进制；
+3. 下载 Noto Sans CJK SC 作为默认中文字体。
+
+运行时优先查找随包 `src-tauri/resources/`，其次读取 `FOCUSCODE_JRE`、`FOCUSCODE_FFMPEG`、`FOCUSCODE_FFPROBE`、`FOCUSCODE_FONT`，最后回退系统 PATH。
+
+桌面窗口默认 1440×900，最小尺寸 1280×800。Tauri CSP 已允许 `https://player.bilibili.com` 的 iframe、LeetCode 头像域名、本机代理与神经语音接口。
+
+### 桌面版 LeetCode 登录
+
+1. 按 `⌘/Ctrl+,` 打开设置，在“LeetCode 账号”中点击登录。
+2. FocusCode 会打开独立的 LeetCode 官方窗口，可直接扫码或使用短信认证；应用不读取账号、密码或验证码。
+3. 登录成功后窗口自动关闭，`LEETCODE_SESSION` 与 `csrftoken` 写入操作系统凭据库（macOS Keychain、Windows Credential Manager、Linux Secret Service），下次启动自动恢复。
+4. 头像、用户名与会员状态会同时显示在设置和左侧栏；退出登录会删除系统凭据并清理登录 WebView 中的 LeetCode Cookie。
+
+桌面端的题单同步、运行与提交由 Rust 命令携带系统凭据完成，Cookie 不会下发给前端页面或写入项目目录。
+
+#### macOS 钥匙串授权提示
+
+- 弹窗“FocusCode 想要使用钥匙串中的机密信息”是 macOS 对本地 Keychain 条目的访问授权，不是 LeetCode 登录失效。点“允许”只授权这一次；希望系统记住，请点“始终允许”。
+- **本机开发（免费）**：`npm run desktop:build` 会在 Tauri 构建完成后自动执行 `scripts/sign-local.mjs`，使用 ad-hoc 签名并固定 `com.focuscode.desktop` 的 Designated Requirement，再重新生成并校验 DMG。无需 Apple Developer 账号，也无需创建或信任证书。
+- 重新编译后二进制 `cdhash` 仍会变化，但 Designated Requirement 固定为 `identifier "com.focuscode.desktop"`，所以“始终允许”授权可以跨重建保留。升级到这套签名后的第一次启动若仍弹窗，点一次“始终允许”即可；之后请固定运行同一路径下安装的 `FocusCode.app`。
+- 如需只对已构建的 `.app` 重新签名并重打 DMG，可执行 `npm run desktop:resign`。
+- 原生层在当前进程内缓存已读取的会话，一次启动最多读取一次 Keychain，后续的 GraphQL / REST 请求复用内存中的会话，避免并发请求连续触发多个授权弹窗。
+- 正式对外分发仍需 Apple Developer ID Application 证书签名并公证。脚本检测到 `APPLE_SIGNING_IDENTITY`、`bundle.macOS.signingIdentity` 或现成的证书签名时会自动跳过本机重签，避免覆盖正式签名。
+
+GitHub Actions 工作流 `.github/workflows/desktop.yml` 提供 macOS 与 Windows 打包矩阵。推送 `v*` 标签时会自动构建安装包、生成 `SHA256SUMS.txt` 并创建 GitHub Release；也可手动触发工作流仅构建并下载产物。Windows 分支通过配置与 CI 脚本准备对应 `.exe` 运行时。
+
+## B 站视频接入
+
+编辑 `src/data/bilibiliVideos.ts`：
+
+```ts
+export const bilibiliVideos: Record<string, BilibiliVideo> = {
+  "two-sum": { bvid: "BV1xxxxxxxxx", title: "两数之和 · Java 手撕" },
+};
+```
+
+- 有 BV 号且在线：默认嵌入 `player.bilibili.com`，固定 16:9，不自动播放。
+- 无 BV 号或无网络：直接走本机缓存视频。
+- 嵌入失败：弹窗提供“嵌入失败？切到本机视频”，并可一键生成缓存。
+- 只嵌入 B 站官方播放器或跳转链接，不抓取、不直链 B 站视频流。
+
+## 视频与 TTS
+
+Web 端支持与桌面端一致的 TTS 优先级：
+
+1. Azure：`AZURE_SPEECH_KEY` + `AZURE_SPEECH_REGION`，默认 `zh-CN-XiaoxiaoNeural`；
+2. OpenAI 兼容：`OPENAI_API_KEY`（或 `FOCUSCODE_TTS_API_KEY`），默认 `gpt-4o-mini-tts`；
+3. 本机：macOS `say`、Windows `System.Speech`、Linux `espeak-ng/espeak`。
+
+未配置云端密钥时会明确标记为本机语音或静音回退，不会把静音伪装成神经语音。相关可选变量：`FOCUSCODE_TTS_PROVIDER=azure|openai|system`、`FOCUSCODE_TTS_VOICE`、`FOCUSCODE_TTS_MODEL`、`FOCUSCODE_TTS_RATE`。
+
+桌面端渲染由 Rust 调用随包 ffmpeg 完成：每句旁白合成独立音轨并探测真实时长，再生成对应 PNG 画面、拼接音轨并编码为 MP4。中文字体缺失时依次回退到随包 Noto Sans SC、系统字体与 ffmpeg 默认字体。
+
+## draw.io 导出
+
+```bash
+npm run diagrams
+```
+
+生成 `exports/diagrams/<topicId>-visual-tutorial.drawio` 与 `index.json`。标准 `mxfile` 可在 [diagrams.net](https://app.diagrams.net/) 打开，也可导入 [Next AI Draw.io](https://github.com/DayuanJiang/next-ai-draw-io) 继续用对话修改。
+
+## 题库生成
+
+缓存与脚本位于：
+
+- `.cache/problem-bank/`：公开元数据与 Java 参考解缓存；
+- `src/data/briefs/`：200 道题逐题撰写的讲解摘要；
+- `scripts/build-problem-bank.ts`：聚合 brief、推导 Java 判题配置、编译运行参考解并生成 `src/data/problemBank.generated.json`。
+
+重新生成：
+
+```bash
+npx tsx scripts/build-problem-bank.ts
+```
+
+## 平台能力
+
+- **LeetCode（桌面版）**：通过官方登录窗口完成扫码或短信认证，会话只保存在系统凭据库；由 Rust 命令代理 GraphQL / REST 请求，用于题单同步、运行与提交。平台题仍走 LeetCode 自身编译环境。
+- **LeetCode（Web 预览）**：浏览器无法安全接管跨域登录态，因此仍由本机代理把 Cookie 写入 `.focuscode.local.json`（权限 `0600`），退出即删除；仅用于开发预览。
+- **牛客企业 API**：只用于官方免登录判题链接接口，不抓取题面。
+- **MCP Server**：`npm run mcp` 启动，保留题目、讲义、分镜、视频、提交与学习包工具。
+
+## 数据与合规边界
+
+- 本地 200 题的题面为独立重写摘要，测试用例由本地参考解校验；会员题明确标记并在本地提供自建题面与用例。
+- 参考解整理自 MIT 许可的 [walkccc/LeetCode](https://github.com/walkccc/LeetCode) 与 [neetcode-gh/leetcode](https://github.com/neetcode-gh/leetcode)，以及本地手写实现；详见 `THIRD_PARTY_NOTICES.md`。
+- 学习记录在 Web 端保存在浏览器本地存储；桌面端由 Rust 写入应用数据目录的 `focuscode-snapshot.json`。
+- 未配置云端 TTS 时，旁白文本不会发送给语音服务。
+- 本机 Java 执行已限制时间和输出，但仍是个人学习工具；不要提交恶意代码。
