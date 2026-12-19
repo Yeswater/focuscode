@@ -1,4 +1,4 @@
-use keyring::{Entry, Error as KeyringError};
+use crate::credentials::{self, CredentialError, KeychainAccess};
 use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, SET_COOKIE};
 use reqwest::Method;
@@ -60,6 +60,7 @@ pub struct NowCoderAccount {
     user_id: Option<i64>,
     is_member: bool,
     message: Option<String>,
+    authorization_required: bool,
 }
 
 impl NowCoderAccount {
@@ -71,6 +72,16 @@ impl NowCoderAccount {
             user_id: None,
             is_member: false,
             message,
+            authorization_required: false,
+        }
+    }
+
+    fn authorization_required() -> Self {
+        Self {
+            authorization_required: true,
+            ..Self::disconnected(Some(
+                "系统需要确认访问已保存的牛客登录凭据，请点击“恢复登录”。".into(),
+            ))
         }
     }
 
@@ -82,6 +93,7 @@ impl NowCoderAccount {
             user_id: profile.user_id,
             is_member: profile.is_member,
             message,
+            authorization_required: false,
         }
     }
 }
@@ -103,6 +115,13 @@ enum AuthCheck {
 enum SessionCache {
     Empty,
     Session(StoredSession),
+    AuthorizationRequired,
+}
+
+enum SessionLoad {
+    Empty,
+    Session(StoredSession),
+    AuthorizationRequired,
 }
 
 enum RequestBody {
@@ -127,55 +146,60 @@ fn lock_session_cache() -> Result<std::sync::MutexGuard<'static, Option<SessionC
         .map_err(|_| "读取牛客登录凭据缓存失败。".to_string())
 }
 
-fn keyring_entry() -> Result<Entry, String> {
-    Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .map_err(|error| format!("无法访问系统凭据库：{error}"))
+fn operation_lock() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    static OPERATION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    OPERATION_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .map_err(|_| "牛客认证服务忙，请稍后重试。".to_string())
 }
 
-fn load_session() -> Result<Option<StoredSession>, String> {
+fn load_session(access: KeychainAccess) -> Result<SessionLoad, String> {
     let mut cache = lock_session_cache()?;
-    if let Some(cached) = cache.as_ref() {
-        return Ok(match cached {
-            SessionCache::Empty => None,
-            SessionCache::Session(session) => Some(session.clone()),
-        });
+    if access == KeychainAccess::Background {
+        if let Some(cached) = cache.as_ref() {
+            return Ok(match cached {
+                SessionCache::Empty => SessionLoad::Empty,
+                SessionCache::Session(session) => SessionLoad::Session(session.clone()),
+                SessionCache::AuthorizationRequired => SessionLoad::AuthorizationRequired,
+            });
+        }
     }
-    let entry = keyring_entry()?;
-    let loaded = match entry.get_password() {
-        Ok(raw) => match serde_json::from_str::<StoredSession>(&raw) {
-            Ok(session) if !session.cookies.is_empty() => Some(session),
+    let loaded = match credentials::read(KEYRING_SERVICE, KEYRING_USER, access) {
+        Ok(Some(raw)) => match serde_json::from_str::<StoredSession>(&raw) {
+            Ok(session) if !session.cookies.is_empty() => SessionLoad::Session(session),
             _ => {
-                let _ = entry.delete_credential();
-                None
+                let _ = credentials::delete(KEYRING_SERVICE, KEYRING_USER, access);
+                SessionLoad::Empty
             }
         },
-        Err(KeyringError::NoEntry) => None,
+        Ok(None) => SessionLoad::Empty,
+        Err(CredentialError::AuthorizationRequired) => {
+            *cache = Some(SessionCache::AuthorizationRequired);
+            return Ok(SessionLoad::AuthorizationRequired);
+        }
         Err(error) => return Err(format!("读取牛客登录凭据失败：{error}")),
     };
     *cache = Some(match &loaded {
-        Some(session) => SessionCache::Session(session.clone()),
-        None => SessionCache::Empty,
+        SessionLoad::Empty => SessionCache::Empty,
+        SessionLoad::Session(session) => SessionCache::Session(session.clone()),
+        SessionLoad::AuthorizationRequired => SessionCache::AuthorizationRequired,
     });
     Ok(loaded)
 }
 
-fn save_session(session: &StoredSession) -> Result<(), String> {
-    let entry = keyring_entry()?;
+fn save_session(session: &StoredSession, access: KeychainAccess) -> Result<(), String> {
     let raw = serde_json::to_string(session)
         .map_err(|error| format!("序列化牛客登录凭据失败：{error}"))?;
-    entry
-        .set_password(&raw)
+    credentials::write(KEYRING_SERVICE, KEYRING_USER, &raw, access)
         .map_err(|error| format!("保存牛客登录凭据失败：{error}"))?;
     *lock_session_cache()? = Some(SessionCache::Session(session.clone()));
     Ok(())
 }
 
-fn delete_session() -> Result<(), String> {
-    let entry = keyring_entry()?;
-    match entry.delete_credential() {
-        Ok(()) | Err(KeyringError::NoEntry) => {}
-        Err(error) => return Err(format!("清除牛客登录凭据失败：{error}")),
-    }
+fn delete_session(access: KeychainAccess) -> Result<(), String> {
+    credentials::delete(KEYRING_SERVICE, KEYRING_USER, access)
+        .map_err(|error| format!("清除牛客登录凭据失败：{error}"))?;
     *lock_session_cache()? = Some(SessionCache::Empty);
     Ok(())
 }
@@ -427,7 +451,7 @@ fn send_request(
         if update_cookies_from_headers(&mut current.cookies, &headers, &url)
             && current.profile.is_some()
         {
-            let _ = save_session(current);
+            let _ = save_session(current, KeychainAccess::Background);
         }
     }
     Ok(HttpResponse { status, body: raw })
@@ -716,20 +740,22 @@ fn check_session(session: &mut StoredSession) -> AuthCheck {
     }
 }
 
-fn load_account() -> Result<NowCoderAccount, String> {
-    let Some(mut session) = load_session()? else {
-        return Ok(NowCoderAccount::disconnected(None));
+fn load_account(access: KeychainAccess) -> Result<NowCoderAccount, String> {
+    let mut session = match load_session(access)? {
+        SessionLoad::Session(session) => session,
+        SessionLoad::Empty => return Ok(NowCoderAccount::disconnected(None)),
+        SessionLoad::AuthorizationRequired => return Ok(NowCoderAccount::authorization_required()),
     };
     match check_session(&mut session) {
         AuthCheck::SignedIn(profile) => {
             if session.profile.as_ref() != Some(&profile) {
                 session.profile = Some(profile.clone());
-                let _ = save_session(&session);
+                let _ = save_session(&session, access);
             }
             Ok(NowCoderAccount::connected(profile, None))
         }
         AuthCheck::SignedOut => {
-            let _ = delete_session();
+            let _ = delete_session(access);
             Ok(NowCoderAccount::disconnected(Some(
                 "牛客登录已过期，请重新登录。".into(),
             )))
@@ -748,14 +774,37 @@ fn load_account() -> Result<NowCoderAccount, String> {
 }
 
 fn cached_account() -> NowCoderAccount {
-    match load_session() {
-        Ok(Some(session)) => match session.profile {
+    let cached = lock_session_cache()
+        .ok()
+        .and_then(|cache| match cache.as_ref() {
+            Some(SessionCache::Session(session)) => Some(SessionCache::Session(session.clone())),
+            Some(SessionCache::AuthorizationRequired) => Some(SessionCache::AuthorizationRequired),
+            _ => None,
+        });
+    match cached {
+        Some(SessionCache::Session(session)) => match session.profile {
             Some(profile) => NowCoderAccount::connected(profile, None),
             None => NowCoderAccount::disconnected(None),
         },
-        Ok(None) => NowCoderAccount::disconnected(None),
-        Err(error) => NowCoderAccount::disconnected(Some(error)),
+        Some(SessionCache::AuthorizationRequired) => NowCoderAccount::authorization_required(),
+        _ => NowCoderAccount::disconnected(None),
     }
+}
+
+pub fn service_account() -> Result<NowCoderAccount, String> {
+    let _guard = operation_lock()?;
+    load_account(KeychainAccess::Background)
+}
+
+pub fn service_restore_session() -> Result<NowCoderAccount, String> {
+    let _guard = operation_lock()?;
+    load_account(KeychainAccess::Interactive)
+}
+
+pub fn service_logout() -> Result<NowCoderAccount, String> {
+    let _guard = operation_lock()?;
+    delete_session(KeychainAccess::Interactive)?;
+    Ok(NowCoderAccount::disconnected(None))
 }
 
 fn login_probe() -> &'static Mutex<Option<String>> {
@@ -883,7 +932,14 @@ fn is_nowcoder_cookie(cookie: &Cookie<'_>) -> bool {
 
 #[tauri::command]
 pub async fn nowcoder_account() -> Result<NowCoderAccount, String> {
-    tauri::async_runtime::spawn_blocking(load_account)
+    tauri::async_runtime::spawn_blocking(service_account)
+        .await
+        .map_err(join_error)?
+}
+
+#[tauri::command]
+pub async fn nowcoder_restore_session() -> Result<NowCoderAccount, String> {
+    tauri::async_runtime::spawn_blocking(service_restore_session)
         .await
         .map_err(join_error)?
 }
@@ -903,9 +959,10 @@ pub async fn nowcoder_begin_login(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn nowcoder_login_state(app: AppHandle) -> Result<NowCoderLoginState, String> {
     let Some(window) = app.get_webview_window(LOGIN_WINDOW_LABEL) else {
-        let account = tauri::async_runtime::spawn_blocking(load_account)
-            .await
-            .map_err(join_error)??;
+        let account =
+            tauri::async_runtime::spawn_blocking(|| load_account(KeychainAccess::Background))
+                .await
+                .map_err(join_error)??;
         return Ok(NowCoderLoginState {
             account,
             window_open: false,
@@ -944,9 +1001,12 @@ pub async fn nowcoder_login_state(app: AppHandle) -> Result<NowCoderLoginState, 
                 cookies,
                 profile: Some(profile.clone()),
             };
-            tauri::async_runtime::spawn_blocking(move || save_session(&stored))
-                .await
-                .map_err(join_error)??;
+            tauri::async_runtime::spawn_blocking(move || {
+                let _guard = operation_lock()?;
+                save_session(&stored, KeychainAccess::Interactive)
+            })
+            .await
+            .map_err(join_error)??;
             reset_login_probe();
             let _ = window.close();
             Ok(NowCoderLoginState {
@@ -995,7 +1055,7 @@ pub async fn nowcoder_cancel_login(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-async fn clear_login_webview_cookies(app: &AppHandle) -> Result<(), String> {
+pub(crate) async fn clear_login_webview_cookies(app: &AppHandle) -> Result<(), String> {
     let window = match app.get_webview_window(LOGIN_WINDOW_LABEL) {
         Some(window) => window,
         None => WebviewWindowBuilder::new(app, LOGIN_WINDOW_LABEL, WebviewUrl::External(login_url()?))
@@ -1041,7 +1101,7 @@ async fn clear_login_webview_cookies(app: &AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn nowcoder_logout(app: AppHandle) -> Result<NowCoderAccount, String> {
     reset_login_probe();
-    tauri::async_runtime::spawn_blocking(delete_session)
+    tauri::async_runtime::spawn_blocking(service_logout)
         .await
         .map_err(join_error)??;
     let _ = clear_login_webview_cookies(&app).await;
@@ -1105,7 +1165,10 @@ fn practice_referer() -> &'static str {
 }
 
 fn read_resource(resource: &str, params: Value) -> Result<Value, String> {
-    let mut session = load_session()?;
+    let mut session = match load_session(KeychainAccess::Background)? {
+        SessionLoad::Session(session) => Some(session),
+        SessionLoad::Empty | SessionLoad::AuthorizationRequired => None,
+    };
     match resource {
         "topics" => {
             let url = build_url(
@@ -1282,10 +1345,18 @@ fn read_resource(resource: &str, params: Value) -> Result<Value, String> {
     }
 }
 
+pub fn service_read(resource: &str, params: Value) -> Result<Value, String> {
+    let _guard = operation_lock()?;
+    if !params.is_object() {
+        return Err("牛客请求参数必须是对象。".into());
+    }
+    read_resource(resource, params)
+}
+
 #[tauri::command]
 pub async fn nowcoder_read(resource: String, params: Option<Value>) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        read_resource(&resource, params.unwrap_or_else(|| json!({})))
+        service_read(&resource, params.unwrap_or_else(|| json!({})))
     })
     .await
     .map_err(join_error)?
@@ -1502,15 +1573,21 @@ fn judge_on_nowcoder(
     if !(1..=50).contains(&language) {
         return Err("不支持的牛客语言 ID。".into());
     }
-    let mut session = load_session()?.ok_or_else(|| "尚未登录牛客，请先完成登录。".to_string())?;
+    let mut session = match load_session(KeychainAccess::Background)? {
+        SessionLoad::Session(session) => session,
+        SessionLoad::AuthorizationRequired => {
+            return Err("请先恢复已保存的牛客登录凭据。".into())
+        }
+        SessionLoad::Empty => return Err("尚未登录牛客，请先完成登录。".into()),
+    };
     if session.profile.is_none() {
         match check_session(&mut session) {
             AuthCheck::SignedIn(profile) => {
                 session.profile = Some(profile);
-                save_session(&session)?;
+                save_session(&session, KeychainAccess::Background)?;
             }
             AuthCheck::SignedOut => {
-                let _ = delete_session();
+                let _ = delete_session(KeychainAccess::Background);
                 return Err("牛客登录已过期，请重新登录。".into());
             }
             AuthCheck::Unavailable(error) => return Err(error),
@@ -1678,6 +1755,25 @@ fn judge_on_nowcoder(
     ))
 }
 
+pub fn service_judge(
+    question_id: i64,
+    code: String,
+    language: Option<i64>,
+    submit_type: i64,
+    self_input: Option<String>,
+    self_output: Option<String>,
+) -> Result<Value, String> {
+    let _guard = operation_lock()?;
+    judge_on_nowcoder(
+        question_id,
+        code,
+        language,
+        submit_type,
+        self_input,
+        self_output,
+    )
+}
+
 #[tauri::command]
 pub async fn nowcoder_judge(
     question_id: i64,
@@ -1688,7 +1784,7 @@ pub async fn nowcoder_judge(
     self_output: Option<String>,
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        judge_on_nowcoder(
+        service_judge(
             question_id,
             code,
             language,
@@ -1705,15 +1801,21 @@ fn set_favorite(question_id: i64, follow: bool) -> Result<Value, String> {
     if question_id <= 0 {
         return Err("无效的牛客题目 ID。".into());
     }
-    let mut session = load_session()?.ok_or_else(|| "尚未登录牛客，请先完成登录。".to_string())?;
+    let mut session = match load_session(KeychainAccess::Background)? {
+        SessionLoad::Session(session) => session,
+        SessionLoad::AuthorizationRequired => {
+            return Err("请先恢复已保存的牛客登录凭据。".into())
+        }
+        SessionLoad::Empty => return Err("尚未登录牛客，请先完成登录。".into()),
+    };
     if session.profile.is_none() {
         match check_session(&mut session) {
             AuthCheck::SignedIn(profile) => {
                 session.profile = Some(profile);
-                save_session(&session)?;
+                save_session(&session, KeychainAccess::Background)?;
             }
             AuthCheck::SignedOut => {
-                let _ = delete_session();
+                let _ = delete_session(KeychainAccess::Background);
                 return Err("牛客登录已过期，请重新登录。".into());
             }
             AuthCheck::Unavailable(error) => return Err(error),
@@ -1751,9 +1853,14 @@ fn set_favorite(question_id: i64, follow: bool) -> Result<Value, String> {
     }
 }
 
+pub fn service_set_favorite(question_id: i64, follow: bool) -> Result<Value, String> {
+    let _guard = operation_lock()?;
+    set_favorite(question_id, follow)
+}
+
 #[tauri::command]
 pub async fn nowcoder_set_favorite(question_id: i64, follow: bool) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || set_favorite(question_id, follow))
+    tauri::async_runtime::spawn_blocking(move || service_set_favorite(question_id, follow))
         .await
         .map_err(join_error)?
 }

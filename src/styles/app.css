@@ -13561,6 +13561,14 @@ select {
   gap: 8px;
 }
 
+.settings-account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
 .settings-account-pending > span {
   display: inline-flex;
   align-items: center;
@@ -15633,4 +15641,151 @@ select {
   .nc-selftest-row textarea:last-child {
     flex: 1 1 140px;
   }
+}
+
+.storage-notice {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 1200;
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  width: min(460px, calc(100vw - 40px));
+  padding: 14px 16px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  border-radius: 14px;
+  background: rgba(15, 23, 42, 0.96);
+  color: #f8fafc;
+  box-shadow: 0 18px 50px rgba(2, 6, 23, 0.32);
+  backdrop-filter: blur(18px);
+}
+
+.storage-notice > div:first-child {
+  display: grid;
+  flex: 1;
+  gap: 4px;
+  min-width: 0;
+}
+
+.storage-notice strong {
+  font-size: 13px;
+}
+
+.storage-notice span {
+  color: #cbd5e1;
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.storage-notice.is-error {
+  border-color: rgba(248, 113, 113, 0.55);
+  background: rgba(69, 10, 10, 0.97);
+}
+
+.storage-notice.is-success {
+  border-color: rgba(52, 211, 153, 0.42);
+  background: rgba(6, 55, 42, 0.96);
+}
+
+.storage-notice.is-passive {
+  width: auto;
+  padding: 9px 13px;
+  opacity: 0.88;
+}
+
+.storage-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.storage-notice button {
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.1);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.storage-notice button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.storage-notice button.is-danger {
+  border-color: rgba(252, 165, 165, 0.45);
+  background: rgba(185, 28, 28, 0.34);
+}
+
+.storage-notice button:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
+.storage-notice-close {
+  display: inline-grid;
+  place-items: center;
+  padding: 5px !important;
+}
+
+.settings-storage {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 16px 18px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 14px;
+  background: rgba(248, 250, 252, 0.62);
+}
+
+.settings-storage > div {
+  display: grid;
+  gap: 4px;
+}
+
+.settings-storage strong {
+  font-size: 13px;
+}
+
+.settings-storage small {
+  color: var(--text-muted, #64748b);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.app-boot-screen {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  min-height: 100vh;
+  background: #f5f7fb;
+  color: #0f172a;
+}
+
+.app-boot-screen > span {
+  display: grid;
+  width: 46px;
+  height: 46px;
+  place-items: center;
+  border-radius: 14px;
+  background: #0f172a;
+  color: #fff;
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.app-boot-screen strong {
+  font-size: 17px;
+}
+
+.app-boot-screen small {
+  color: #64748b;
+  font-size: 12px;
 }

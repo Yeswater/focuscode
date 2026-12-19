@@ -6,6 +6,7 @@ import {
   type JavaJudgeRequest,
 } from "./java-judge";
 import { invokeNative, isTauriRuntime } from "./runtime";
+import { localProxyFetch } from "./local-proxy";
 
 type JavaRunResponse = {
   ok?: boolean;
@@ -17,8 +18,6 @@ type JavaRunResponse = {
   durationMs?: number;
   error?: string;
 };
-
-const JUDGE_ENDPOINT = "http://127.0.0.1:8787/api/judge/java";
 
 function failedResult(topic: Topic, message: string, durationMs = 0): RunnerResult {
   const total = topic.tests?.length ?? 0;
@@ -69,7 +68,7 @@ export async function runJavaSolution(
 
   let response: Response;
   try {
-    response = await fetch(JUDGE_ENDPOINT, {
+    response = await localProxyFetch("/api/judge/java", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(request),

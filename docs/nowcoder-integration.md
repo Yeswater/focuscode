@@ -215,7 +215,7 @@ LeetCode 可以固定保存 `LEETCODE_SESSION` 和 `csrftoken`；牛客页面会
 - `victorinox.nowcoder.com`
 - `questionbank.nowcoder.com`
 
-不接受任意 URL、任意路径、任意方法，也不把 Cookie 或 access token 暴露给网页前端。Web 预览模式只保留匿名只读代理，真实登录和写操作只在桌面版开启。
+不接受任意 URL、任意路径、任意方法，也不把 Cookie 或 access token 暴露给网页前端。桌面端与 Web 共用 `src-tauri/src/auth.rs` 的单一认证服务：Web 端复用桌面端已建立的会话，并可调用相同的只读、自测/提交与收藏白名单能力；完整牛客登录仍需在桌面端官方窗口完成。
 
 ## 5. 与 FocusCode 现有架构的对应关系
 
@@ -227,8 +227,8 @@ LeetCode 可以固定保存 `LEETCODE_SESSION` 和 `csrftoken`；牛客页面会
   - 自测/提交/轮询，写命令全部单独命名，便于审计。
 - `src/lib/nowcoder-client.ts`
   - 类型化封装目录、题单、题目详情、进度、历史、收藏和判题。
-- `server/platform.ts`
-  - 清理旧平台路由，新增只读匿名代理路由。
+- `server/platform-app.ts` 与 `server/platform.ts`
+  - 校验本地 Origin、短时会话与 CSRF 后，将白名单能力转发给桌面端共享认证服务；桌面端未启动时只保留匿名公开题库代理。
 - 新的牛客一级页面
   - 题库列表与手撕工作区共用同一套数据模型，进入题目后不与“工坊”混排。
 
@@ -238,7 +238,7 @@ LeetCode 可以固定保存 `LEETCODE_SESSION` 和 `csrftoken`；牛客页面会
 
 - 旧的开放平台凭据模型和对应前端连接表单。
 - 旧的连接、断开、判题链接生成路由及 MCP 工具。
-- `server/local-credential.ts` 与 `server/store.ts` 中的旧凭据存储逻辑。
+- 已移除 `server/local-credential.ts` 的本地明文凭据读取；`.focuscode.local.json` 仅保留一次性迁移逻辑。
 - `src/components/PlatformView.tsx` 中除视频工坊外的全部平台连接内容。
 - README、界面和导航中的旧平台说明。
 

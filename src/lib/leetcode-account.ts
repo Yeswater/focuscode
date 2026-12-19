@@ -8,6 +8,7 @@ export type LeetCodeAccount = {
   userSlug: string | null;
   isPremium: boolean;
   message?: string | null;
+  authorizationRequired: boolean;
 };
 
 export type LeetCodeLoginState = {
@@ -40,6 +41,7 @@ function normalizeAccount(payload: Partial<LeetCodeAccount>): LeetCodeAccount {
       typeof payload.message === "string" && payload.message
         ? payload.message
         : null,
+    authorizationRequired: Boolean(payload.authorizationRequired),
   };
 }
 
@@ -53,6 +55,7 @@ export function disconnectedLeetCodeAccount(
     userSlug: null,
     isPremium: false,
     message,
+    authorizationRequired: false,
   };
 }
 
@@ -67,16 +70,38 @@ export async function getLeetCodeAccount(): Promise<LeetCodeAccount> {
     const payload = await proxyGet<{
       connected: boolean;
       username: string | null;
+      serviceAvailable?: boolean;
+      leetcode?: Partial<LeetCodeAccount>;
     }>("/api/health");
-    return normalizeAccount({
-      connected: payload.connected,
-      username: payload.username,
-    });
+    return normalizeAccount(
+      payload.leetcode ?? {
+        connected: payload.connected,
+        username: payload.username,
+        message:
+          payload.serviceAvailable === false
+            ? "请先启动 FocusCode 桌面应用，以复用共享登录状态。"
+            : null,
+      },
+    );
   } catch {
     return disconnectedLeetCodeAccount(
       "浏览器预览未连接本机代理；桌面版可直接扫码或短信登录。",
     );
   }
+}
+
+export async function restoreLeetCodeAccount(): Promise<LeetCodeAccount> {
+  if (isTauriRuntime()) {
+    const payload = await invokeNative<Partial<LeetCodeAccount>>(
+      "leetcode_restore_session",
+    );
+    return normalizeAccount(payload);
+  }
+  const payload = await proxyPost<{ account?: Partial<LeetCodeAccount> }>(
+    "/api/leetcode/restore",
+    {},
+  );
+  return normalizeAccount(payload.account ?? {});
 }
 
 export async function beginLeetCodeLogin() {
@@ -121,6 +146,9 @@ export async function logoutLeetCode(): Promise<LeetCodeAccount> {
     );
     return normalizeAccount(payload);
   }
-  await proxyPost("/api/logout", {});
-  return disconnectedLeetCodeAccount();
+  const payload = await proxyPost<{ account?: Partial<LeetCodeAccount> }>(
+    "/api/leetcode/logout",
+    {},
+  );
+  return normalizeAccount(payload.account ?? {});
 }

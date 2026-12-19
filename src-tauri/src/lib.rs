@@ -1,3 +1,5 @@
+mod auth;
+mod credentials;
 mod java;
 mod leetcode;
 mod media;
@@ -10,13 +12,25 @@ pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
             nowcoder::cleanup_legacy_credentials(app.handle());
+            if let Err(error) = auth::start_local_service(app.handle()) {
+                eprintln!("FocusCode 本机认证服务未启动：{error}");
+            }
+            let _ = std::thread::Builder::new()
+                .name("focuscode-legacy-auth-migration".into())
+                .spawn(auth::migrate_legacy_from_current_dir);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            storage::load_snapshot,
-            storage::save_snapshot,
+            storage::load_area,
+            storage::load_document,
+            storage::save_document,
+            storage::delete_document,
+            storage::clear_cache,
+            storage::reset_learning_recovery,
+            storage::load_legacy_snapshot,
             java::judge_java,
             leetcode::leetcode_account,
+            leetcode::leetcode_restore_session,
             leetcode::leetcode_begin_login,
             leetcode::leetcode_login_state,
             leetcode::leetcode_cancel_login,
@@ -24,6 +38,7 @@ pub fn run() {
             leetcode::leetcode_graphql,
             leetcode::leetcode_rest,
             nowcoder::nowcoder_account,
+            nowcoder::nowcoder_restore_session,
             nowcoder::nowcoder_begin_login,
             nowcoder::nowcoder_login_state,
             nowcoder::nowcoder_cancel_login,

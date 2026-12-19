@@ -5,10 +5,11 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { topics } from "../src/data/topics";
 import { createStudy } from "../src/lib/study";
-import { getSubmissionResult, runOnPlatform } from "../src/lib/leetcode-client";
 import { readStore, writeStore } from "./store";
-import { readLocalCredential } from "./local-credential";
+import { LocalAuthServiceClient } from "./auth-service";
 import { renderStudyVideo } from "./video-renderer";
+
+const auth = new LocalAuthServiceClient();
 
 const server = new McpServer({
   name: "focuscode",
@@ -93,7 +94,7 @@ server.registerTool(
       problems: z.array(z.record(z.any())).optional(),
     },
   },
-  async ({ limit, skip, difficulty, problems }) => {
+  async ({ problems }) => {
     const store = await readStore();
     const mapped = (problems ?? []).map((item) => ({
       remoteId: String(item.remoteId ?? item.titleSlug ?? ""),
@@ -111,7 +112,7 @@ server.registerTool(
       await writeStore(store);
       return { content: [{ type: "text", text: JSON.stringify({ saved: mapped.length, problems: mapped }, null, 2) }] };
     }
-    return { content: [{ type: "text", text: `MCP 无法直接读取浏览器 Cookie。请先在 App 登录并同步；然后从 UI 的 /api/leetcode/problems?limit=${limit}&skip=${skip}${difficulty ? `&difficulty=${difficulty}` : ""} 结果传入 problems 参数缓存。` }] };
+    return { content: [{ type: "text", text: "MCP 不再读取浏览器 Cookie。请先在 FocusCode App 登录；平台提交会通过共享本机认证服务读取系统凭据库。" }] };
   },
 );
 
@@ -231,20 +232,87 @@ server.registerTool(
   },
   async ({ slug, questionId, code, langSlug }) => {
     try {
-      const credential = await readLocalCredential();
-      const ticket = await runOnPlatform(credential, { slug, questionId, code, langSlug });
+      if (
+        !/^[a-z0-9-]{1,120}$/.test(slug) ||
+        !/^\d{1,20}$/.test(questionId)
+      ) {
+        throw new Error("无效的 LeetCode 题目标识。");
+      }
+      const ticket = await auth.call<{ interpret_id?: string; submission_id?: string }>(
+        "leetcode_rest",
+        {
+          pathname: `/problems/${slug}/submit/`,
+          method: "POST",
+          body: {
+            lang: langSlug,
+            question_id: questionId,
+            typed_code: code,
+            judge_type: "large",
+            test_mode: false,
+          },
+        },
+      );
+      const submissionId = ticket.interpret_id ?? ticket.submission_id;
+      if (!submissionId || !/^[A-Za-z0-9_-]{1,80}$/.test(submissionId)) {
+        throw new Error("平台没有返回判题 ID。");
+      }
       for (let attempt = 0; attempt < 12; attempt++) {
-        const response = await getSubmissionResult(credential, ticket.submissionId);
-        if (!response.pending) {
+        const result = await auth.call<{
+          state?: string;
+          status_msg?: string;
+          total_correct?: number;
+          total_testcases?: number;
+          runtime_display?: string;
+          memory_display?: string;
+          compile_error?: string;
+          runtime_error?: string;
+          code_output?: string;
+          expected_output?: string;
+          std_output?: string;
+        }>("leetcode_rest", {
+          pathname: `/submissions/detail/${submissionId}/check/`,
+          method: "GET",
+        });
+        if (result.state !== "STARTED" && result.state !== "PENDING") {
+          const output = [
+            result.status_msg ?? result.state ?? "UNKNOWN",
+            result.runtime_display ? `耗时 ${result.runtime_display}` : "",
+            result.memory_display ? `内存 ${result.memory_display}` : "",
+            result.total_correct != null
+              ? `通过 ${result.total_correct}/${result.total_testcases}`
+              : "",
+            result.compile_error ? `编译错误：${result.compile_error}` : "",
+            result.runtime_error ? `运行错误：${result.runtime_error}` : "",
+            result.code_output ? `实际输出：${result.code_output}` : "",
+            result.expected_output ? `期望输出：${result.expected_output}` : "",
+            result.std_output ? `标准输出：${result.std_output}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n");
+          const detail = {
+            id: submissionId,
+            statusDisplay: result.status_msg ?? result.state ?? "UNKNOWN",
+            passedCount: result.total_correct,
+            totalCount: result.total_testcases,
+            runtimeDisplay: result.runtime_display,
+            memoryDisplay: result.memory_display,
+            output,
+          };
           const store = await readStore();
-          store.submissions.unshift({ topicId: `remote:${slug}`, code, passed: /accepted/i.test(response.detail.statusDisplay), durationMs: 0, createdAt: Date.now() });
+          store.submissions.unshift({
+            topicId: `remote:${slug}`,
+            code,
+            passed: /accepted/i.test(detail.statusDisplay),
+            durationMs: 0,
+            createdAt: Date.now(),
+          });
           store.submissions = store.submissions.slice(0, 100);
           await writeStore(store);
-          return { content: [{ type: "text", text: JSON.stringify(response.detail, null, 2) }] };
+          return { content: [{ type: "text", text: JSON.stringify(detail, null, 2) }] };
         }
         await new Promise((resolve) => setTimeout(resolve, 1000));
       }
-      return { content: [{ type: "text", text: `提交已创建 ${ticket.submissionId}，平台判题仍在进行。` }] };
+      return { content: [{ type: "text", text: `提交已创建 ${submissionId}，平台判题仍在进行。` }] };
     } catch (error) {
       return { content: [{ type: "text", text: error instanceof Error ? error.message : String(error) }] };
     }

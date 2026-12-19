@@ -2,6 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { hot200Problems } from "../data/hot200";
 import type { LeetCodeAccount } from "../lib/leetcode-account";
 import {
+  createJsonCodec,
+  usePersistentValue,
+} from "../lib/persistent-value";
+import { useSessionQuery } from "../lib/query-cache";
+import {
   dailyCheckIn,
   fetchDailyChallenge,
   fetchLeetCodeProblems,
@@ -97,45 +102,42 @@ const defaultPrefs: ListPrefs = {
   skip: 0,
 };
 
-function readListPrefs(): ListPrefs {
-  try {
-    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
-    if (!raw) return defaultPrefs;
-    const parsed = JSON.parse(raw) as Partial<ListPrefs>;
-    return {
-      category:
-        typeof parsed.category === "string" &&
-        CATEGORY_OPTIONS.some((item) => item.value === parsed.category)
-          ? parsed.category
-          : defaultPrefs.category,
-      difficulty:
-        parsed.difficulty === "Easy" ||
-        parsed.difficulty === "Medium" ||
-        parsed.difficulty === "Hard"
-          ? parsed.difficulty
-          : "",
-      status:
-        parsed.status === "TO_DO" ||
-        parsed.status === "ATTEMPTED" ||
-        parsed.status === "SOLVED"
-          ? parsed.status
-          : "",
-      sortKey: SORT_OPTIONS.some((item) => item.key === parsed.sortKey)
-        ? (parsed.sortKey as SortKey)
-        : defaultPrefs.sortKey,
-      search: typeof parsed.search === "string" ? parsed.search : "",
-      skip:
-        typeof parsed.skip === "number" &&
-        Number.isFinite(parsed.skip) &&
-        parsed.skip >= 0 &&
-        parsed.skip % PAGE_SIZE === 0
-          ? parsed.skip
-          : 0,
-    };
-  } catch {
-    return defaultPrefs;
-  }
+function normalizeListPrefs(value: unknown): ListPrefs {
+  const parsed =
+    value && typeof value === "object" ? (value as Partial<ListPrefs>) : {};
+  return {
+    category:
+      typeof parsed.category === "string" &&
+      CATEGORY_OPTIONS.some((item) => item.value === parsed.category)
+        ? parsed.category
+        : defaultPrefs.category,
+    difficulty:
+      parsed.difficulty === "Easy" ||
+      parsed.difficulty === "Medium" ||
+      parsed.difficulty === "Hard"
+        ? parsed.difficulty
+        : "",
+    status:
+      parsed.status === "TO_DO" ||
+      parsed.status === "ATTEMPTED" ||
+      parsed.status === "SOLVED"
+        ? parsed.status
+        : "",
+    sortKey: SORT_OPTIONS.some((item) => item.key === parsed.sortKey)
+      ? (parsed.sortKey as SortKey)
+      : defaultPrefs.sortKey,
+    search: typeof parsed.search === "string" ? parsed.search : "",
+    skip:
+      typeof parsed.skip === "number" &&
+      Number.isFinite(parsed.skip) &&
+      parsed.skip >= 0 &&
+      parsed.skip % PAGE_SIZE === 0
+        ? parsed.skip
+        : 0,
+  };
 }
+
+const listPrefsCodec = createJsonCodec(normalizeListPrefs);
 
 function describeError(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -155,27 +157,81 @@ export function LeetCodePage({
   onOpenProblem,
   onOpenSettings,
 }: LeetCodePageProps) {
-  const [prefs] = useState(readListPrefs);
-  const [search, setSearch] = useState(prefs.search);
-  const [debouncedSearch, setDebouncedSearch] = useState(prefs.search);
-  const [category, setCategory] = useState(prefs.category);
-  const [difficulty, setDifficulty] = useState<DifficultyFilter>(
-    prefs.difficulty,
+  const [prefs, setPrefs] = usePersistentValue(
+    "learning",
+    `setting:${PREFS_STORAGE_KEY}`,
+    defaultPrefs,
+    listPrefsCodec,
+    {
+      debounceMs: 250,
+      legacyLocalStorage: true,
+      legacyKey: PREFS_STORAGE_KEY,
+    },
   );
-  const [status, setStatus] = useState<StatusFilter>(prefs.status);
-  const [sortKey, setSortKey] = useState<SortKey>(prefs.sortKey);
-  const [skip, setSkip] = useState(prefs.skip);
-  const [pageData, setPageData] = useState<LeetCodeProblemPage | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [retryTick, setRetryTick] = useState(0);
-  const [daily, setDaily] = useState<LeetCodeDailyChallenge | null>(null);
+  function updatePref<K extends keyof ListPrefs>(
+    key: K,
+    next: ListPrefs[K] | ((current: ListPrefs[K]) => ListPrefs[K]),
+  ) {
+    setPrefs((current) => ({
+      ...current,
+      [key]:
+        typeof next === "function"
+          ? (next as (current: ListPrefs[K]) => ListPrefs[K])(current[key])
+          : next,
+    }));
+  }
+  const setSearch = (next: string) => updatePref("search", next);
+  const setCategory = (next: string) => updatePref("category", next);
+  const setDifficulty = (next: DifficultyFilter) =>
+    updatePref("difficulty", next);
+  const setStatus = (next: StatusFilter) => updatePref("status", next);
+  const setSortKey = (next: SortKey) => updatePref("sortKey", next);
+  const setSkip = (next: number | ((current: number) => number)) =>
+    updatePref("skip", next);
+  const [debouncedSearch, setDebouncedSearch] = useState(prefs.search);
+  const { category, difficulty, status, sortKey, skip, search } = prefs;
   const [checkinBusy, setCheckinBusy] = useState(false);
   const [checkinMessage, setCheckinMessage] = useState<string | null>(null);
   const [jumpValue, setJumpValue] = useState("");
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const connected = leetcodeAccount.connected;
+  const accountScope = connected
+    ? leetcodeAccount.userSlug ?? leetcodeAccount.username ?? "connected"
+    : "anonymous";
+  const problemQuery = useSessionQuery<LeetCodeProblemPage>(
+    `leetcode:${accountScope}:problems:${JSON.stringify({
+      category,
+      difficulty,
+      skip,
+      sortKey,
+      search: debouncedSearch,
+      status,
+    })}`,
+    () => {
+      const sort = SORT_OPTIONS.find((item) => item.key === sortKey);
+      return fetchLeetCodeProblems({
+        skip,
+        limit: PAGE_SIZE,
+        categorySlug: category,
+        searchKeyword: debouncedSearch || undefined,
+        difficulty: difficulty || undefined,
+        status: status || undefined,
+        sortField: sort?.sortField ?? "FRONTEND_ID",
+        sortOrder: sort?.sortOrder ?? "ASCENDING",
+      });
+    },
+    { staleTimeMs: 60_000 },
+  );
+  const pageData = problemQuery.data;
+  const loading = problemQuery.loading;
+  const error = problemQuery.error;
+  const dailyQuery = useSessionQuery<LeetCodeDailyChallenge | null>(
+    `leetcode:${accountScope}:daily`,
+    () => fetchDailyChallenge(),
+    { staleTimeMs: 10 * 60_000 },
+  );
+  const daily = dailyQuery.data;
   const overview = leetcodeSync.overview;
   const hotBySlug = useMemo(
     () => new Map(hot200Problems.map((problem) => [problem.slug, problem])),
@@ -193,74 +249,10 @@ export function LeetCodePage({
   }, [debouncedSearch, search]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        PREFS_STORAGE_KEY,
-        JSON.stringify({
-          category,
-          difficulty,
-          status,
-          sortKey,
-          search: debouncedSearch,
-          skip,
-        } satisfies ListPrefs),
-      );
-    } catch {}
-  }, [category, debouncedSearch, difficulty, skip, sortKey, status]);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setError(null);
-    const sort = SORT_OPTIONS.find((item) => item.key === sortKey);
-    void fetchLeetCodeProblems(null, {
-      skip,
-      limit: PAGE_SIZE,
-      categorySlug: category,
-      searchKeyword: debouncedSearch || undefined,
-      difficulty: difficulty || undefined,
-      status: status || undefined,
-      sortField: sort?.sortField ?? "FRONTEND_ID",
-      sortOrder: sort?.sortOrder ?? "ASCENDING",
-    })
-      .then((payload) => {
-        if (cancelled) return;
-        setPageData(payload);
-        if (payload.total > 0 && skip >= payload.total && skip > 0) {
-          setSkip(0);
-        }
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) setError(describeError(reason));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    category,
-    connected,
-    debouncedSearch,
-    difficulty,
-    retryTick,
-    skip,
-    sortKey,
-    status,
-  ]);
-
-  useEffect(() => {
-    let cancelled = false;
-    void fetchDailyChallenge(null)
-      .then((payload) => {
-        if (!cancelled) setDaily(payload);
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [connected]);
+    if (pageData && pageData.total > 0 && skip >= pageData.total && skip > 0) {
+      setSkip(0);
+    }
+  }, [pageData, setSkip, skip]);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: 0 });
@@ -275,7 +267,7 @@ export function LeetCodePage({
     setCheckinBusy(true);
     setCheckinMessage(null);
     try {
-      await dailyCheckIn(null);
+      await dailyCheckIn();
       await leetcodeSync.refresh();
     } catch (reason) {
       setCheckinMessage(describeError(reason));
@@ -533,7 +525,7 @@ export function LeetCodePage({
                 加载失败
                 <button
                   type="button"
-                  onClick={() => setRetryTick((current) => current + 1)}
+                  onClick={problemQuery.reload}
                 >
                   重试
                 </button>
@@ -590,7 +582,7 @@ export function LeetCodePage({
               <p>{error}</p>
               <button
                 type="button"
-                onClick={() => setRetryTick((current) => current + 1)}
+              onClick={problemQuery.reload}
               >
                 重新加载
               </button>

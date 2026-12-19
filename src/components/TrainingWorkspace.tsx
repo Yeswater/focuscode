@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
 import { getVisualTutorial } from "../data/visualTutorials";
 import { runJavaSolution } from "../lib/java-runner-client";
+import {
+  booleanCodec,
+  numberCodec,
+  stringCodec,
+  usePersistentValue,
+} from "../lib/persistent-value";
 import { getReviewLabel } from "../lib/training";
 import type { RunnerCaseResult, RunnerResult } from "../lib/runner";
 import type {
@@ -89,38 +95,8 @@ function clampEditorFontSize(value: number) {
   );
 }
 
-function initialEditorFontSize() {
-  try {
-    const saved = Number(window.localStorage.getItem(EDITOR_FONT_STORAGE_KEY));
-    return Number.isFinite(saved) && saved > 0
-      ? clampEditorFontSize(saved)
-      : DEFAULT_EDITOR_FONT_SIZE;
-  } catch {
-    return DEFAULT_EDITOR_FONT_SIZE;
-  }
-}
-
-function initialTrainingPanelCollapsed() {
-  try {
-    return window.localStorage.getItem(TRAINING_PANEL_STORAGE_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
 function editorDraftKey(topicId: string, mode: "practice" | "mock") {
   return `${EDITOR_DRAFT_STORAGE_PREFIX}${mode}.${topicId}`;
-}
-
-function initialEditorCode(topic: Topic, mode: "practice" | "mock") {
-  try {
-    return (
-      window.localStorage.getItem(editorDraftKey(topic.id, mode)) ??
-      topic.starterCode
-    );
-  } catch {
-    return topic.starterCode;
-  }
 }
 
 function CaseDetail({ item }: { item: RunnerCaseResult }) {
@@ -167,7 +143,18 @@ export function TrainingWorkspace({
   onOpenPatterns,
   onNextTopic,
 }: TrainingWorkspaceProps) {
-  const [code, setCode] = useState(() => initialEditorCode(topic, mode));
+  const draftStorageKey = editorDraftKey(topic.id, mode);
+  const [code, setCode] = usePersistentValue(
+    "learning",
+    `draft:${draftStorageKey}`,
+    topic.starterCode,
+    stringCodec(),
+    {
+      debounceMs: 250,
+      legacyLocalStorage: true,
+      legacyKey: draftStorageKey,
+    },
+  );
   const [step, setStep] = useState<TrainingStep>(initialStep);
   const [seconds, setSeconds] = useState(0);
   const [paused, setPaused] = useState(false);
@@ -186,11 +173,27 @@ export function TrainingWorkspace({
   const [completed, setCompleted] = useState(false);
   const [visualOpen, setVisualOpen] = useState(false);
   const [videoOpen, setVideoOpen] = useState(false);
-  const [editorFontSize, setEditorFontSize] = useState(initialEditorFontSize);
+  const [editorFontSize, setEditorFontSize] = usePersistentValue(
+    "learning",
+    `setting:${EDITOR_FONT_STORAGE_KEY}`,
+    DEFAULT_EDITOR_FONT_SIZE,
+    numberCodec(clampEditorFontSize),
+    {
+      legacyLocalStorage: true,
+      legacyKey: EDITOR_FONT_STORAGE_KEY,
+    },
+  );
   const [editorMaximized, setEditorMaximized] = useState(false);
   const [consoleOpen, setConsoleOpen] = useState(false);
-  const [trainingPanelCollapsed, setTrainingPanelCollapsed] = useState(
-    initialTrainingPanelCollapsed,
+  const [trainingPanelCollapsed, setTrainingPanelCollapsed] = usePersistentValue(
+    "learning",
+    `setting:${TRAINING_PANEL_STORAGE_KEY}`,
+    false,
+    booleanCodec(),
+    {
+      legacyLocalStorage: true,
+      legacyKey: TRAINING_PANEL_STORAGE_KEY,
+    },
   );
 
   const limitSeconds =
@@ -214,32 +217,8 @@ export function TrainingWorkspace({
   }, [paused, completed]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        EDITOR_FONT_STORAGE_KEY,
-        String(editorFontSize),
-      );
-    } catch {}
-  }, [editorFontSize]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(editorDraftKey(topic.id, mode), code);
-    } catch {}
-  }, [code, mode, topic.id]);
-
-  useEffect(() => {
     onStepChange?.(step);
   }, [step]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        TRAINING_PANEL_STORAGE_KEY,
-        trainingPanelCollapsed ? "1" : "0",
-      );
-    } catch {}
-  }, [trainingPanelCollapsed]);
 
   useEffect(() => {
     function handleZoomShortcut(event: KeyboardEvent) {

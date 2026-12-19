@@ -1,6 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import type { NowCoderAccount } from "../lib/nowcoder-account";
 import {
+  numberCodec,
+  stringCodec,
+  usePersistentValue,
+} from "../lib/persistent-value";
+import {
+  invalidateSessionQueries,
+  loadSessionQuery,
+  markSessionQueriesStale,
+  peekSessionQuery,
+  setSessionQuery,
+  shouldRefreshSessionQuery,
+  useSessionQuery,
+} from "../lib/query-cache";
+import {
   fetchNowCoderFavoriteStatus,
   fetchNowCoderLatestCode,
   fetchNowCoderProblem,
@@ -25,8 +39,10 @@ type NowCoderWorkspaceProps = {
   target: NowCoderProblemTarget;
   account: NowCoderAccount;
   loginBusy: boolean;
+  accountRestoreBusy: boolean;
   onBack: () => void;
   onLogin: () => void;
+  onRestore: () => void;
   onCancelLogin: () => void;
   onSubmission?: (input: Omit<Submission, "id" | "createdAt">) => void;
 };
@@ -50,29 +66,8 @@ function clampFontSize(value: number) {
   );
 }
 
-function initialFontSize() {
-  try {
-    const saved = Number(
-      window.localStorage.getItem(EDITOR_FONT_STORAGE_KEY),
-    );
-    return Number.isFinite(saved) && saved > 0
-      ? clampFontSize(saved)
-      : DEFAULT_EDITOR_FONT_SIZE;
-  } catch {
-    return DEFAULT_EDITOR_FONT_SIZE;
-  }
-}
-
 function draftKey(uuid: string) {
   return `${EDITOR_DRAFT_PREFIX}${uuid}`;
-}
-
-function readDraft(uuid: string) {
-  try {
-    return window.localStorage.getItem(draftKey(uuid));
-  } catch {
-    return null;
-  }
 }
 
 function describeError(error: unknown) {
@@ -121,34 +116,76 @@ export function NowCoderWorkspace({
   target,
   account,
   loginBusy,
+  accountRestoreBusy,
   onBack,
   onLogin,
+  onRestore,
   onCancelLogin,
   onSubmission,
 }: NowCoderWorkspaceProps) {
-  const [detail, setDetail] = useState<NowCoderProblemDetail | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [code, setCode] = useState("");
-  const [languageId, setLanguageId] = useState<number | null>(null);
-  const [testInput, setTestInput] = useState("");
-  const [testOutput, setTestOutput] = useState("");
+  const accountScope = account.connected
+    ? String(account.userId ?? account.username ?? "connected")
+    : "anonymous";
+  const detailKey = `nowcoder:${accountScope}:detail:${target.uuid}`;
+  const detailQuery = useSessionQuery<NowCoderProblemDetail>(
+    detailKey,
+    () => fetchNowCoderProblem(target),
+    { staleTimeMs: 5 * 60_000 },
+  );
+  const detail = detailQuery.data;
+  const loading = detailQuery.loading;
+  const loadError = detailQuery.error;
+  const favoriteKey = detail
+    ? `nowcoder:${accountScope}:favorite:${detail.questionId}`
+    : null;
+  const storageDraftKey = draftKey(target.uuid);
+  const [code, setCode] = usePersistentValue(
+    "learning",
+    `draft:${storageDraftKey}`,
+    detail?.selectedLanguage?.template || detail?.javaTemplate || "",
+    stringCodec(),
+    {
+      enabled: Boolean(detail),
+      debounceMs: 250,
+      legacyLocalStorage: true,
+      legacyKey: storageDraftKey,
+    },
+  );
+  const [languageId, setLanguageId] = useState<number | null>(
+    () => detail?.selectedLanguage?.id ?? detail?.languages[0]?.id ?? null,
+  );
+  const [testInput, setTestInput] = useState(
+    () => detail?.samples[0]?.input ?? "",
+  );
+  const [testOutput, setTestOutput] = useState(
+    () => detail?.samples[0]?.output ?? "",
+  );
   const [running, setRunning] = useState<"run" | "submit" | null>(null);
   const [judge, setJudge] = useState<JudgeView | null>(null);
   const [consoleOpen, setConsoleOpen] = useState(false);
-  const [favorite, setFavorite] = useState(false);
+  const [favorite, setFavorite] = useState(() => Boolean(detail?.favorite));
   const [favoriteBusy, setFavoriteBusy] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState<
     "latest" | "accepted" | null
   >(null);
   const [headerNotice, setHeaderNotice] = useState<string | null>(null);
-  const [editorFontSize, setEditorFontSize] = useState(initialFontSize);
+  const [editorFontSize, setEditorFontSize] = usePersistentValue(
+    "learning",
+    `setting:${EDITOR_FONT_STORAGE_KEY}`,
+    DEFAULT_EDITOR_FONT_SIZE,
+    numberCodec(clampFontSize),
+    {
+      legacyLocalStorage: true,
+      legacyKey: EDITOR_FONT_STORAGE_KEY,
+    },
+  );
   const [editorMaximized, setEditorMaximized] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [history, setHistory] = useState<NowCoderSubmissionRecord[]>([]);
   const requestLockRef = useRef(false);
+  const favoriteTouchedRef = useRef(false);
 
   const selectedLanguage: NowCoderLanguage | null =
     detail?.languages.find((language) => language.id === languageId) ??
@@ -162,79 +199,50 @@ export function NowCoderWorkspace({
   const isJava = isJavaLanguage(selectedLanguage);
 
   useEffect(() => {
-    let cancelled = false;
-    requestLockRef.current = false;
-    setLoading(true);
-    setLoadError(null);
-    setDetail(null);
-    setJudge(null);
-    setConsoleOpen(false);
-    setFavorite(false);
-    setFavoriteBusy(false);
-    setRestoreBusy(null);
-    setHeaderNotice(null);
-    setEditorMaximized(false);
-    setHistoryOpen(false);
-    setHistory([]);
-    setHistoryError(null);
-    setHistoryLoading(false);
-    void fetchNowCoderProblem(target)
-      .then((next) => {
-        if (cancelled) return;
-        const draft = readDraft(target.uuid);
-        const starter =
-          next.selectedLanguage?.template || next.javaTemplate || "";
-        setDetail(next);
-        setLanguageId(next.selectedLanguage?.id ?? null);
-        setCode(draft ?? starter);
-        setTestInput(next.samples[0]?.input ?? "");
-        setTestOutput(next.samples[0]?.output ?? "");
-        setFavorite(Boolean(next.favorite));
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) setLoadError(describeError(reason));
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false);
-      });
-    return () => {
-      cancelled = true;
-      requestLockRef.current = false;
-    };
-  }, [target.uuid]);
+    if (!detail) return;
+    setLanguageId((current) =>
+      current != null &&
+      detail.languages.some((language) => language.id === current)
+        ? current
+        : detail.selectedLanguage?.id ?? detail.languages[0]?.id ?? null,
+    );
+    setTestInput((current) => current || detail.samples[0]?.input || "");
+    setTestOutput((current) => current || detail.samples[0]?.output || "");
+    if (!favoriteTouchedRef.current) {
+      setFavorite(Boolean(detail.favorite));
+    }
+  }, [detail]);
 
   useEffect(() => {
-    if (!account.connected || !detail) return;
+    if (!account.connected || !detail || !favoriteKey) return;
+    if (!shouldRefreshSessionQuery(favoriteKey, 5 * 60_000)) {
+      const cached = peekSessionQuery<boolean>(favoriteKey);
+      if (cached && !favoriteTouchedRef.current) {
+        setFavorite(cached.data);
+        setSessionQuery<NowCoderProblemDetail>(detailKey, {
+          ...detail,
+          favorite: cached.data,
+        });
+      }
+      return;
+    }
     let cancelled = false;
-    void fetchNowCoderFavoriteStatus(detail.questionId)
+    void loadSessionQuery(favoriteKey, () =>
+      fetchNowCoderFavoriteStatus(detail.questionId),
+    )
       .then((next) => {
-        if (!cancelled) setFavorite(next);
+        if (cancelled || favoriteTouchedRef.current) return;
+        setFavorite(next);
+        setSessionQuery<NowCoderProblemDetail>(detailKey, {
+          ...detail,
+          favorite: next,
+        });
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [account.connected, detail]);
-
-  useEffect(() => {
-    if (!detail) return;
-    try {
-      window.localStorage.setItem(draftKey(target.uuid), code);
-    } catch {
-      // Local draft persistence is best-effort.
-    }
-  }, [code, detail, target.uuid]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        EDITOR_FONT_STORAGE_KEY,
-        String(editorFontSize),
-      );
-    } catch {
-      // Ignore storage failures.
-    }
-  }, [editorFontSize]);
+  }, [account.connected, detail, detailKey, favoriteKey]);
 
   useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
@@ -355,6 +363,8 @@ export function NowCoderWorkspace({
         durationMs: result.timeConsumption,
         output: result.output,
       });
+      markSessionQueriesStale(`nowcoder:${accountScope}:questions:`);
+      markSessionQueriesStale(`nowcoder:${accountScope}:knowledge:`);
     } catch (error) {
       setJudge({
         status: "请求失败",
@@ -377,6 +387,15 @@ export function NowCoderWorkspace({
     setHeaderNotice(null);
     try {
       const next = await setNowCoderFavorite(detail.questionId, !favorite);
+      favoriteTouchedRef.current = true;
+      if (favoriteKey) {
+        invalidateSessionQueries(favoriteKey);
+        setSessionQuery(favoriteKey, next);
+      }
+      setSessionQuery<NowCoderProblemDetail>(detailKey, {
+        ...detail,
+        favorite: next,
+      });
       setFavorite(next);
       setHeaderNotice(next ? "已收藏到牛客。" : "已取消收藏。");
     } catch (error) {
@@ -457,11 +476,6 @@ export function NowCoderWorkspace({
     setCode(starter);
     setJudge(null);
     setHeaderNotice("已恢复起始模板。");
-    try {
-      window.localStorage.removeItem(draftKey(target.uuid));
-    } catch {
-      // Ignore storage failures.
-    }
   }
 
   function applySample(sample: NowCoderSample) {
@@ -500,17 +514,38 @@ export function NowCoderWorkspace({
         </div>
 
         <div className="practice-tools nc-practice-tools">
-          {!account.connected && (
-            <button
-              className="button primary-button nc-compact-button"
-              type="button"
-              disabled={loginBusy}
-              onClick={loginBusy ? onCancelLogin : onLogin}
-              title="打开牛客官方登录窗口"
-            >
-              {loginBusy ? "等待登录..." : "登录牛客"}
-            </button>
-          )}
+          {!account.connected &&
+            (account.authorizationRequired ? (
+              <>
+                <button
+                  className="button primary-button nc-compact-button"
+                  type="button"
+                  disabled={accountRestoreBusy}
+                  onClick={onRestore}
+                  title="授权 FocusCode 读取系统凭据库中的牛客登录"
+                >
+                  {accountRestoreBusy ? "等待系统授权..." : "恢复登录"}
+                </button>
+                <button
+                  className="button secondary-button nc-compact-button"
+                  type="button"
+                  disabled={loginBusy}
+                  onClick={onLogin}
+                >
+                  重新登录
+                </button>
+              </>
+            ) : (
+              <button
+                className="button primary-button nc-compact-button"
+                type="button"
+                disabled={loginBusy}
+                onClick={loginBusy ? onCancelLogin : onLogin}
+                title="打开牛客官方登录窗口"
+              >
+                {loginBusy ? "等待登录..." : "登录牛客"}
+              </button>
+            ))}
           <button
             type="button"
             className="button secondary-button nc-compact-button"

@@ -12,11 +12,13 @@ import { PatternsView } from "./components/PatternsView";
 import { PlatformView } from "./components/PlatformView";
 import { Sidebar } from "./components/Sidebar";
 import { ShortcutModal } from "./components/ShortcutModal";
+import { StorageNotice } from "./components/StorageNotice";
 import {
   TrainingWorkspace,
   type TrainingStep,
 } from "./components/TrainingWorkspace";
-import { useSnapshot } from "./lib/storage";
+import { loadStoredAppData, useSnapshot } from "./lib/storage";
+import { preloadArea } from "./lib/persistence";
 import {
   beginLeetCodeLogin,
   cancelLeetCodeLogin,
@@ -24,6 +26,7 @@ import {
   getLeetCodeAccount,
   getLeetCodeLoginState,
   logoutLeetCode,
+  restoreLeetCodeAccount,
   type LeetCodeAccount,
 } from "./lib/leetcode-account";
 import type { NowCoderProblemTarget } from "./lib/nowcoder-client";
@@ -34,9 +37,14 @@ import {
   getNowCoderAccount,
   getNowCoderLoginState,
   logoutNowCoder,
+  restoreNowCoderAccount,
   type NowCoderAccount,
 } from "./lib/nowcoder-account";
 import { isTauriRuntime } from "./lib/runtime";
+import {
+  booleanCodec,
+  usePersistentValue,
+} from "./lib/persistent-value";
 import { useLeetCodeSync } from "./lib/use-leetcode-sync";
 import {
   getDueTopics,
@@ -44,6 +52,7 @@ import {
   getRecommendation,
   getTodayPlan,
 } from "./lib/training";
+import { invalidateSessionQueries } from "./lib/query-cache";
 import type {
   AppView,
   LeetCodeTarget,
@@ -81,14 +90,6 @@ function createInitialLocation(): AppLocation {
     mockActive: false,
     mockDuration: 45,
   };
-}
-
-function initialSidebarCollapsed() {
-  try {
-    return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
-  } catch {
-    return false;
-  }
 }
 
 function sameLocation(left: AppLocation, right: AppLocation) {
@@ -143,8 +144,37 @@ function sameNowCoderTarget(
 }
 
 export default function App() {
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadStoredAppData()
+      .then(() => preloadArea("learning"))
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (!ready) {
+    return (
+      <div className="app-boot-screen" role="status">
+        <span>F</span>
+        <strong>FocusCode</strong>
+        <small>正在准备本地数据...</small>
+      </div>
+    );
+  }
+  return <AppContent />;
+}
+
+function AppContent() {
   const {
     snapshot,
+    storage,
     recordSubmission,
     saveVideo,
     updateProfile,
@@ -157,8 +187,15 @@ export default function App() {
     entries: [location],
     index: 0,
   });
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(
-    initialSidebarCollapsed,
+  const [sidebarCollapsed, setSidebarCollapsed] = usePersistentValue(
+    "learning",
+    `setting:${SIDEBAR_STORAGE_KEY}`,
+    false,
+    booleanCodec(),
+    {
+      legacyLocalStorage: true,
+      legacyKey: SIDEBAR_STORAGE_KEY,
+    },
   );
   const [goalOpen, setGoalOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -169,6 +206,7 @@ export default function App() {
   const [leetcodeLoginMessage, setLeetcodeLoginMessage] = useState<
     string | null
   >(null);
+  const [leetcodeRestoreBusy, setLeetcodeRestoreBusy] = useState(false);
   const [nowCoderAccount, setNowCoderAccount] = useState<NowCoderAccount>(
     disconnectedNowCoderAccount,
   );
@@ -176,6 +214,34 @@ export default function App() {
   const [nowCoderLoginMessage, setNowCoderLoginMessage] = useState<
     string | null
   >(null);
+  const [nowCoderRestoreBusy, setNowCoderRestoreBusy] = useState(false);
+  const leetcodeScope = leetcodeAccount.connected
+    ? leetcodeAccount.userSlug ?? leetcodeAccount.username ?? "connected"
+    : "anonymous";
+  const nowCoderScope = nowCoderAccount.connected
+    ? String(nowCoderAccount.userId ?? nowCoderAccount.username ?? "connected")
+    : "anonymous";
+  const previousLeetcodeScopeRef = useRef(leetcodeScope);
+  const previousNowCoderScopeRef = useRef(nowCoderScope);
+
+  useEffect(() => {
+    const previous = previousLeetcodeScopeRef.current;
+    if (previous === leetcodeScope) return;
+    if (previous !== "anonymous") {
+      invalidateSessionQueries(`leetcode:${previous}:`);
+    }
+    previousLeetcodeScopeRef.current = leetcodeScope;
+  }, [leetcodeScope]);
+
+  useEffect(() => {
+    const previous = previousNowCoderScopeRef.current;
+    if (previous === nowCoderScope) return;
+    if (previous !== "anonymous") {
+      invalidateSessionQueries(`nowcoder:${previous}:`);
+    }
+    previousNowCoderScopeRef.current = nowCoderScope;
+  }, [nowCoderScope]);
+
   const leetcodeSync = useLeetCodeSync(leetcodeAccount);
   const loginPollRef = useRef<number | null>(null);
   const loginRunRef = useRef(0);
@@ -514,6 +580,27 @@ export default function App() {
     }, 700);
   }
 
+  async function handleRestoreLeetcode() {
+    if (leetcodeRestoreBusy) return;
+    setLeetcodeRestoreBusy(true);
+    setLeetcodeLoginMessage("正在等待系统确认已保存的 LeetCode 凭据...");
+    try {
+      const account = await restoreLeetCodeAccount();
+      setLeetcodeAccount(account);
+      setLeetcodeLoginMessage(
+        account.connected
+          ? "已恢复已保存的 LeetCode 登录。"
+          : (account.message ?? null),
+      );
+    } catch (error) {
+      setLeetcodeLoginMessage(
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      setLeetcodeRestoreBusy(false);
+    }
+  }
+
   async function handleCancelLeetcodeLogin() {
     stopLoginPolling();
     setLeetcodeLoginBusy(false);
@@ -547,7 +634,9 @@ export default function App() {
   async function handleLoginNowCoder() {
     setNowCoderLoginMessage(null);
     if (!isTauriRuntime()) {
-      setNowCoderLoginMessage("浏览器预览仅支持匿名浏览，桌面版可登录牛客。");
+      setNowCoderLoginMessage(
+        "请在桌面端完成牛客登录；浏览器会实时复用共享会话。",
+      );
       return;
     }
     stopNowCoderLoginPolling();
@@ -601,6 +690,27 @@ export default function App() {
     }, 700);
   }
 
+  async function handleRestoreNowCoder() {
+    if (nowCoderRestoreBusy) return;
+    setNowCoderRestoreBusy(true);
+    setNowCoderLoginMessage("正在等待系统确认已保存的牛客凭据...");
+    try {
+      const account = await restoreNowCoderAccount();
+      setNowCoderAccount(account);
+      setNowCoderLoginMessage(
+        account.connected
+          ? "已恢复已保存的牛客登录。"
+          : (account.message ?? null),
+      );
+    } catch (error) {
+      setNowCoderLoginMessage(
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      setNowCoderRestoreBusy(false);
+    }
+  }
+
   async function handleCancelNowCoderLogin() {
     stopNowCoderLoginPolling();
     setNowCoderLoginBusy(false);
@@ -631,18 +741,18 @@ export default function App() {
   }
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        SIDEBAR_STORAGE_KEY,
-        sidebarCollapsed ? "1" : "0",
-      );
-    } catch {}
-  }, [sidebarCollapsed]);
-
-  useEffect(() => {
     void refreshLeetcodeAccount();
     void refreshNowCoderAccount();
+    const refreshOnFocus = () => {
+      if (document.visibilityState !== "visible") return;
+      void refreshLeetcodeAccount();
+      void refreshNowCoderAccount();
+    };
+    window.addEventListener("focus", refreshOnFocus);
+    document.addEventListener("visibilitychange", refreshOnFocus);
     return () => {
+      window.removeEventListener("focus", refreshOnFocus);
+      document.removeEventListener("visibilitychange", refreshOnFocus);
       stopLoginPolling();
       stopNowCoderLoginPolling();
     };
@@ -831,8 +941,10 @@ export default function App() {
               target={nowcoderTarget}
               account={nowCoderAccount}
               loginBusy={nowCoderLoginBusy}
+              accountRestoreBusy={nowCoderRestoreBusy}
               onBack={closeNowCoderWorkspace}
               onLogin={() => void handleLoginNowCoder()}
+              onRestore={() => void handleRestoreNowCoder()}
               onCancelLogin={() => void handleCancelNowCoderLogin()}
               onSubmission={recordSubmission}
             />
@@ -840,9 +952,11 @@ export default function App() {
             <NowCoderPage
               account={nowCoderAccount}
               loginBusy={nowCoderLoginBusy}
+              restoreBusy={nowCoderRestoreBusy}
               loginMessage={nowCoderLoginMessage}
               onOpenProblem={openNowCoderProblem}
               onLogin={() => void handleLoginNowCoder()}
+              onRestore={() => void handleRestoreNowCoder()}
               onCancelLogin={() => void handleCancelNowCoderLogin()}
               onLogout={() => void handleLogoutNowCoder()}
             />
@@ -938,22 +1052,29 @@ export default function App() {
           nowCoderAccount={nowCoderAccount}
           leetcodeLoginBusy={leetcodeLoginBusy}
           leetcodeLoginMessage={leetcodeLoginMessage}
+          leetcodeRestoreBusy={leetcodeRestoreBusy}
           nowCoderLoginBusy={nowCoderLoginBusy}
           nowCoderLoginMessage={nowCoderLoginMessage}
+          nowCoderRestoreBusy={nowCoderRestoreBusy}
+          generatedAssetCount={storage.generatedAssetCount}
           onClose={() => setGoalOpen(false)}
           onSave={updateProfile}
           onRefreshLeetcodeAccount={refreshLeetcodeAccount}
+          onRestoreLeetcode={() => void handleRestoreLeetcode()}
           onLoginLeetcode={() => void handleLoginLeetcode()}
           onCancelLeetcodeLogin={() => void handleCancelLeetcodeLogin()}
           onLogoutLeetcode={() => void handleLogoutLeetcode()}
           onLoginNowCoder={() => void handleLoginNowCoder()}
+          onRestoreNowCoder={() => void handleRestoreNowCoder()}
           onCancelNowCoderLogin={() => void handleCancelNowCoderLogin()}
           onLogoutNowCoder={() => void handleLogoutNowCoder()}
+          onClearGeneratedCache={storage.clearGeneratedCache}
         />
       )}
       {shortcutsOpen && (
         <ShortcutModal onClose={() => setShortcutsOpen(false)} />
       )}
+      <StorageNotice storage={storage} />
     </div>
   );
 }

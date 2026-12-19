@@ -13,17 +13,23 @@ type GoalModalProps = {
   nowCoderAccount: NowCoderAccount;
   leetcodeLoginBusy: boolean;
   leetcodeLoginMessage: string | null;
+  leetcodeRestoreBusy: boolean;
   nowCoderLoginBusy: boolean;
   nowCoderLoginMessage: string | null;
+  nowCoderRestoreBusy: boolean;
+  generatedAssetCount: number;
   onClose: () => void;
   onSave: (profile: Partial<LearningProfile>) => void;
   onRefreshLeetcodeAccount: () => Promise<void>;
+  onRestoreLeetcode: () => void;
   onLoginLeetcode: () => void;
   onCancelLeetcodeLogin: () => void;
   onLogoutLeetcode: () => void;
   onLoginNowCoder: () => void;
+  onRestoreNowCoder: () => void;
   onCancelNowCoderLogin: () => void;
   onLogoutNowCoder: () => void;
+  onClearGeneratedCache: () => Promise<void>;
 };
 
 const levels: Array<{
@@ -42,17 +48,23 @@ export function GoalModal({
   nowCoderAccount,
   leetcodeLoginBusy,
   leetcodeLoginMessage,
+  leetcodeRestoreBusy,
   nowCoderLoginBusy,
   nowCoderLoginMessage,
+  nowCoderRestoreBusy,
+  generatedAssetCount,
   onClose,
   onSave,
   onRefreshLeetcodeAccount,
+  onRestoreLeetcode,
   onLoginLeetcode,
   onCancelLeetcodeLogin,
   onLogoutLeetcode,
   onLoginNowCoder,
+  onRestoreNowCoder,
   onCancelNowCoderLogin,
   onLogoutNowCoder,
+  onClearGeneratedCache,
 }: GoalModalProps) {
   const [targetDays, setTargetDays] = useState(profile.targetDays);
   const [dailyMinutes, setDailyMinutes] = useState(profile.dailyMinutes);
@@ -61,6 +73,8 @@ export function GoalModal({
   const [cookieInput, setCookieInput] = useState("");
   const [cookieBusy, setCookieBusy] = useState(false);
   const [cookieMessage, setCookieMessage] = useState<string | null>(null);
+  const [confirmClearCache, setConfirmClearCache] = useState(false);
+  const [clearCacheBusy, setClearCacheBusy] = useState(false);
   const desktopLoginAvailable = isTauriRuntime();
   const username = leetcodeAccount.username ?? "LeetCode 用户";
   const avatarInitial = username.trim().charAt(0).toUpperCase() || "L";
@@ -202,11 +216,32 @@ export function GoalModal({
                     <small>
                       {desktopLoginAvailable
                         ? "在官方窗口扫码或短信认证，FocusCode 不接触密码与验证码。"
-                        : "桌面版支持官方窗口扫码或短信认证；浏览器预览可在下方粘贴一次浏览器 Cookie。"}
+                        : "浏览器会实时复用桌面端登录态；也可在下方粘贴一次 Cookie 写入共享安全凭据库。"}
                     </small>
                   </div>
                 </div>
-                {!desktopLoginAvailable ? (
+                {leetcodeAccount.authorizationRequired ? (
+                  <div className="settings-account-actions">
+                    <button
+                      className="button primary-button settings-account-action"
+                      type="button"
+                      disabled={leetcodeRestoreBusy}
+                      onClick={onRestoreLeetcode}
+                    >
+                      {leetcodeRestoreBusy ? "等待系统授权..." : "恢复登录"}
+                    </button>
+                    {desktopLoginAvailable && (
+                      <button
+                        className="button secondary-button settings-account-action"
+                        type="button"
+                        disabled={leetcodeRestoreBusy}
+                        onClick={onLoginLeetcode}
+                      >
+                        重新登录
+                      </button>
+                    )}
+                  </div>
+                ) : !desktopLoginAvailable ? (
                   <form
                     className="settings-cookie-form"
                     onSubmit={connectBrowserCookie}
@@ -318,11 +353,33 @@ export function GoalModal({
                       <small>
                         {desktopLoginAvailable
                           ? "在官方窗口扫码或短信认证，FocusCode 不接触密码与验证码。"
-                          : "桌面版支持官方窗口登录；浏览器预览可匿名浏览牛客公开题库。"}
+                          : "浏览器会实时复用桌面端牛客登录态，并可直接使用个人数据、判题与收藏。"}
                       </small>
                     </div>
                   </div>
-                  {desktopLoginAvailable &&
+                  {nowCoderAccount.authorizationRequired ? (
+                    <div className="settings-account-actions">
+                      <button
+                        className="button primary-button settings-account-action"
+                        type="button"
+                        disabled={nowCoderRestoreBusy}
+                        onClick={onRestoreNowCoder}
+                      >
+                        {nowCoderRestoreBusy ? "等待系统授权..." : "恢复登录"}
+                      </button>
+                      {desktopLoginAvailable && (
+                        <button
+                          className="button secondary-button settings-account-action"
+                          type="button"
+                          disabled={nowCoderRestoreBusy}
+                          onClick={onLoginNowCoder}
+                        >
+                          重新登录
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    desktopLoginAvailable &&
                     (nowCoderLoginBusy ? (
                       <div className="settings-account-pending">
                         <span>
@@ -348,7 +405,8 @@ export function GoalModal({
                       >
                         登录牛客
                       </button>
-                    ))}
+                    ))
+                  )}
                 </>
               )}
               {nowCoderMessage && (
@@ -441,6 +499,37 @@ export function GoalModal({
               ))}
             </div>
           </fieldset>
+
+          <section className="settings-storage" aria-label="本地存储">
+            <div>
+              <strong>生成内容缓存</strong>
+              <small>
+                自动生成的讲义和视频索引可重新生成；清理不会影响进度、笔记和草稿。
+              </small>
+            </div>
+            <button
+              className="button secondary-button"
+              type="button"
+              disabled={clearCacheBusy}
+              onClick={() => {
+                if (!confirmClearCache) {
+                  setConfirmClearCache(true);
+                  return;
+                }
+                setClearCacheBusy(true);
+                void onClearGeneratedCache().finally(() => {
+                  setClearCacheBusy(false);
+                  setConfirmClearCache(false);
+                });
+              }}
+            >
+              {clearCacheBusy
+                ? "正在清理..."
+                : confirmClearCache
+                  ? "确认清理缓存"
+                  : `清理缓存（${generatedAssetCount}）`}
+            </button>
+          </section>
         </div>
 
         <footer className="modal-foot">

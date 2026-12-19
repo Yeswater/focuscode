@@ -357,7 +357,10 @@ export function getTodayFocusSeconds(snapshot: AppSnapshot, now = Date.now()) {
   );
 }
 
-export function getStreak(snapshot: AppSnapshot, now = Date.now()) {
+export function getStreak(
+  snapshot: Pick<AppSnapshot, "sessions">,
+  now = Date.now(),
+) {
   const activeDays = new Set(
     snapshot.sessions.map((session) => startOfDay(session.completedAt)),
   );

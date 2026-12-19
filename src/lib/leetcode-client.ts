@@ -1,12 +1,7 @@
 import { invokeNative, isTauriRuntime } from "./runtime";
+import { localProxyFetch } from "./local-proxy";
 
 const BASE_URL = "https://leetcode.cn";
-const LOCAL_PROXY_URL = "http://127.0.0.1:8787";
-
-export type LeetCodeCredential = {
-  session: string;
-  csrf: string;
-};
 
 export type LeetCodeEndpoint = "main" | "noj-go";
 
@@ -136,88 +131,8 @@ export type SubmissionDetail = {
   output: string;
 };
 
-function parseCookie(raw: string) {
-  const cookies = new Map<string, string>();
-  for (const part of raw.split(/(?:\n|;)\s*/)) {
-    const index = part.indexOf("=");
-    if (index > 0) cookies.set(part.slice(0, index).trim(), part.slice(index + 1).trim());
-  }
-  return {
-    session: cookies.get("LEETCODE_SESSION") ?? "",
-    csrf: cookies.get("csrftoken") ?? "",
-  };
-}
-
-function headers(cookie: LeetCodeCredential, referer = `${BASE_URL}/`) {
-  const base = {
-    accept: "application/json",
-    "content-type": "application/json",
-    origin: BASE_URL,
-    referer,
-    "user-agent": "FocusCode/0.2 (personal study client)",
-    "x-requested-with": "XMLHttpRequest",
-  };
-  if (!cookie.csrf && !cookie.session) return base;
-  return {
-    ...base,
-    cookie: `csrftoken=${cookie.csrf}; LEETCODE_SESSION=${cookie.session}`,
-    "x-csrftoken": cookie.csrf,
-  };
-}
-
-function graphqlEndpointUrl(endpoint: LeetCodeEndpoint) {
-  return endpoint === "noj-go"
-    ? `${BASE_URL}/graphql/noj-go/`
-    : `${BASE_URL}/graphql/`;
-}
-
-export async function requestGraphQLRaw<T>(
-  credential: LeetCodeCredential,
-  query: string,
-  variables: Record<string, unknown> = {},
-  endpoint: LeetCodeEndpoint = "main",
-): Promise<GraphQLResponse<T>> {
-  const url = graphqlEndpointUrl(endpoint);
-  const response = await fetch(url, {
-    method: "POST",
-    headers: headers(credential, url),
-    body: JSON.stringify({ query, variables }),
-  });
-  const text = await response.text();
-  if (!response.ok) {
-    throw new Error(`LeetCode HTTP ${response.status}: ${text}`);
-  }
-  try {
-    return JSON.parse(text) as GraphQLResponse<T>;
-  } catch {
-    throw new Error("LeetCode 返回不是 JSON，请求可能被拦截。");
-  }
-}
-
-export async function requestRestRaw<T>(
-  credential: LeetCodeCredential,
-  pathname: string,
-  method: "GET" | "POST",
-  body?: unknown,
-): Promise<T> {
-  const response = await fetch(`${BASE_URL}${pathname}`, {
-    method,
-    headers: headers(credential, `${BASE_URL}${pathname}`),
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const text = await response.text();
-  if (!response.ok) {
-    throw new Error(`LeetCode HTTP ${response.status}: ${text}`);
-  }
-  try {
-    return JSON.parse(text) as T;
-  } catch {
-    throw new Error("LeetCode 返回不是 JSON，请求可能被拦截。");
-  }
-}
-
 async function postLocalProxy<T>(pathname: string, body: unknown): Promise<T> {
-  const response = await fetch(`${LOCAL_PROXY_URL}${pathname}`, {
+  const response = await localProxyFetch(pathname, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
@@ -235,7 +150,6 @@ async function postLocalProxy<T>(pathname: string, body: unknown): Promise<T> {
 }
 
 async function graphql<T>(
-  credential: LeetCodeCredential | null,
   query: string,
   variables: Record<string, unknown> = {},
   endpoint: LeetCodeEndpoint = "main",
@@ -247,8 +161,6 @@ async function graphql<T>(
       variables,
       endpoint,
     });
-  } else if (credential) {
-    payload = await requestGraphQLRaw<T>(credential, query, variables, endpoint);
   } else {
     payload = await postLocalProxy<GraphQLResponse<T>>(
       "/api/leetcode/graphql",
@@ -267,7 +179,6 @@ async function graphql<T>(
 }
 
 async function rest<T>(
-  credential: LeetCodeCredential | null,
   pathname: string,
   method: "GET" | "POST",
   body?: unknown,
@@ -279,9 +190,6 @@ async function rest<T>(
       body: body ?? null,
     });
   }
-  if (credential) {
-    return requestRestRaw<T>(credential, pathname, method, body);
-  }
   return postLocalProxy<T>("/api/leetcode/rest", {
     pathname,
     method,
@@ -289,15 +197,7 @@ async function rest<T>(
   });
 }
 
-export function parseLeetCodeCookie(raw: string) {
-  const credential = parseCookie(raw);
-  if (!credential.session || !credential.csrf) {
-    throw new Error("Cookie 必须同时包含 csrftoken 和 LEETCODE_SESSION。");
-  }
-  return credential;
-}
-
-export async function whoami(credential: LeetCodeCredential | null) {
+export async function whoami() {
   const data = await graphql<{
     userStatus: {
       isSignedIn?: boolean;
@@ -306,10 +206,7 @@ export async function whoami(credential: LeetCodeCredential | null) {
       avatar?: string | null;
       isPremium?: boolean;
     };
-  }>(
-    credential,
-    `query userStatus { userStatus { isSignedIn username userSlug avatar isPremium } }`,
-  );
+  }>(`query userStatus { userStatus { isSignedIn username userSlug avatar isPremium } }`);
   if (!data.userStatus.isSignedIn) throw new Error("LeetCode 会话未登录或已过期。");
   return {
     username:
@@ -321,7 +218,6 @@ export async function whoami(credential: LeetCodeCredential | null) {
 }
 
 export async function fetchProblems(
-  credential: LeetCodeCredential | null,
   options: { limit?: number; skip?: number; difficulty?: "Easy" | "Medium" | "Hard" } = {},
 ) {
   const { limit = 30, skip = 0, difficulty } = options;
@@ -340,7 +236,6 @@ export async function fetchProblems(
       }>;
     };
   }>(
-    credential,
     `query problemsetQuestionList($categorySlug: String, $limit: Int, $skip: Int, $filters: QuestionListFilterInput) {
       problemsetQuestionList(categorySlug: $categorySlug, limit: $limit, skip: $skip, filters: $filters) {
         total hasMore questions {
@@ -375,7 +270,6 @@ export async function fetchProblems(
 }
 
 export async function fetchProblemDetail(
-  credential: LeetCodeCredential | null,
   slug: string,
 ) {
   const data = await graphql<{
@@ -397,7 +291,6 @@ export async function fetchProblemDetail(
       metaData?: string | null;
     } | null;
   }>(
-    credential,
     `query question($titleSlug: String!) {
       question(titleSlug: $titleSlug) {
         questionId questionFrontendId title translatedTitle translatedContent content
@@ -469,7 +362,6 @@ export async function fetchProblemDetail(
 }
 
 export async function runOnPlatform(
-  credential: LeetCodeCredential | null,
   input: { slug: string; questionId: string; code: string; langSlug: string; testInput?: string },
 ) {
   const isRun = input.testInput !== undefined;
@@ -488,7 +380,6 @@ export async function runOnPlatform(
     payload.test_mode = false;
   }
   const ticket = await rest<{ interpret_id?: string; submission_id?: string }>(
-    credential,
     path,
     "POST",
     payload,
@@ -499,7 +390,6 @@ export async function runOnPlatform(
 }
 
 export async function getSubmissionResult(
-  credential: LeetCodeCredential | null,
   submissionId: string,
 ) {
   const result = await rest<{
@@ -515,7 +405,7 @@ export async function getSubmissionResult(
     code_output?: string | null;
     expected_output?: string | null;
     std_output?: string | null;
-  }>(credential, `/submissions/detail/${submissionId}/check/`, "GET");
+  }>(`/submissions/detail/${submissionId}/check/`, "GET");
 
   if (result.state === "STARTED" || result.state === "PENDING") {
     return { pending: true as const };
@@ -563,7 +453,6 @@ function normalizeProgressStatus(raw: string | null | undefined): LeetCodeProgre
 }
 
 export async function fetchLeetCodeProblems(
-  credential: LeetCodeCredential | null,
   options: LeetCodeListQuery = {},
 ): Promise<LeetCodeProblemPage> {
   const filters: Record<string, unknown> = {};
@@ -609,7 +498,6 @@ export async function fetchLeetCodeProblems(
       }>;
     };
   }>(
-    credential,
     `query problemsetQuestionList($categorySlug: String, $limit: Int, $skip: Int, $filters: QuestionListFilterInput) {
       problemsetQuestionList(categorySlug: $categorySlug, limit: $limit, skip: $skip, filters: $filters) {
         total hasMore
@@ -654,9 +542,7 @@ export async function fetchLeetCodeProblems(
   };
 }
 
-export async function fetchDailyChallenge(
-  credential: LeetCodeCredential | null,
-): Promise<LeetCodeDailyChallenge | null> {
+export async function fetchDailyChallenge(): Promise<LeetCodeDailyChallenge | null> {
   const data = await graphql<{
     todayRecord?: Array<{
       date: string;
@@ -674,7 +560,6 @@ export async function fetchDailyChallenge(
       };
     }> | null;
   }>(
-    credential,
     `query questionOfTodayV2 {
       todayRecord {
         date userStatus
@@ -707,7 +592,6 @@ export async function fetchDailyChallenge(
 }
 
 export async function fetchLeetCodeOverview(
-  credential: LeetCodeCredential | null,
   userSlug: string | null,
 ): Promise<LeetCodeOverview> {
   const statusData = await graphql<{
@@ -720,7 +604,6 @@ export async function fetchLeetCodeOverview(
       isPremium?: boolean;
     };
   }>(
-    credential,
     `query userStatus { userStatus { isSignedIn checkedInToday username userSlug avatar isPremium } }`,
   );
   const status = statusData.userStatus;
@@ -738,7 +621,6 @@ export async function fetchLeetCodeOverview(
         totalQuestionBeatsPercentage?: number | null;
       } | null;
     }>(
-      credential,
       `query userProfileUserQuestionProgressV2($userSlug: String!) {
         userProfileUserQuestionProgressV2(userSlug: $userSlug) {
           numAcceptedQuestions { count difficulty }
@@ -753,7 +635,6 @@ export async function fetchLeetCodeOverview(
     graphql<{
       userCalendar?: { streak?: number | null; totalActiveDays?: number | null } | null;
     }>(
-      credential,
       `query userProfileCalendar($userSlug: String!, $year: Int) {
         userCalendar(userSlug: $userSlug, year: $year) { streak totalActiveDays activeYears recentStreak }
       }`,
@@ -788,7 +669,6 @@ export async function fetchLeetCodeOverview(
 }
 
 async function fetchSlugsByStatus(
-  credential: LeetCodeCredential | null,
   questionStatus: "SOLVED" | "ATTEMPTED",
 ): Promise<string[]> {
   const slugs: string[] = [];
@@ -800,7 +680,6 @@ async function fetchSlugsByStatus(
         questions?: Array<{ titleSlug?: string | null }> | null;
       };
     }>(
-      credential,
       `query userProgressQuestionList($filters: UserProgressQuestionListInput) {
         userProgressQuestionList(filters: $filters) { totalNum questions { titleSlug } }
       }`,
@@ -816,21 +695,18 @@ async function fetchSlugsByStatus(
   return slugs;
 }
 
-export async function fetchUserProgressSlugs(
-  credential: LeetCodeCredential | null,
-): Promise<LeetCodeSlugProgress> {
+export async function fetchUserProgressSlugs(): Promise<LeetCodeSlugProgress> {
   const [solved, attempted] = await Promise.all([
-    fetchSlugsByStatus(credential, "SOLVED"),
-    fetchSlugsByStatus(credential, "ATTEMPTED"),
+    fetchSlugsByStatus("SOLVED"),
+    fetchSlugsByStatus("ATTEMPTED"),
   ]);
   return { solved, attempted };
 }
 
-export async function dailyCheckIn(credential: LeetCodeCredential | null) {
+export async function dailyCheckIn() {
   const data = await graphql<{
     checkin: { checkedIn?: boolean; ok?: boolean; error?: string | null };
   }>(
-    credential,
     `mutation dailyCheckin { checkin { checkedIn ok error } }`,
   );
   const result = data.checkin;
@@ -839,15 +715,12 @@ export async function dailyCheckIn(credential: LeetCodeCredential | null) {
   return { checkedIn: Boolean(result.checkedIn ?? result.ok) };
 }
 
-export async function fetchDefaultFavoriteSlug(
-  credential: LeetCodeCredential | null,
-): Promise<string | null> {
+export async function fetchDefaultFavoriteSlug(): Promise<string | null> {
   const data = await graphql<{
     myCreatedFavoriteList?: {
       favorites?: Array<{ slug?: string | null; isDefaultList?: boolean | null }> | null;
     } | null;
   }>(
-    credential,
     `query myFavoriteList { myCreatedFavoriteList { favorites { slug isDefaultList } } }`,
   );
   const favorites = data.myCreatedFavoriteList?.favorites ?? [];
@@ -859,13 +732,11 @@ export async function fetchDefaultFavoriteSlug(
 }
 
 export async function addProblemToDefaultFavorite(
-  credential: LeetCodeCredential | null,
   questionSlug: string,
 ) {
   const data = await graphql<{
     addQuestionToDefaultFavoriteV2: { ok?: boolean; error?: string | null };
   }>(
-    credential,
     `mutation addQuestionToDefaultFavoriteV2($questionSlug: String!) {
       addQuestionToDefaultFavoriteV2(questionSlug: $questionSlug) { ok error }
     }`,
@@ -876,14 +747,12 @@ export async function addProblemToDefaultFavorite(
 }
 
 export async function removeProblemFromFavorite(
-  credential: LeetCodeCredential | null,
   favoriteSlug: string,
   questionSlug: string,
 ) {
   const data = await graphql<{
     removeQuestionFromFavoriteV2: { ok?: boolean; error?: string | null };
   }>(
-    credential,
     `mutation removeQuestionFromFavoriteV2($favoriteSlug: String!, $questionSlug: String!) {
       removeQuestionFromFavoriteV2(favoriteSlug: $favoriteSlug, questionSlug: $questionSlug) { ok error }
     }`,

@@ -38,8 +38,8 @@ export function useLeetCodeSync(account: LeetCodeAccount) {
     setState((current) => ({ ...current, loading: true, error: null }));
     try {
       const [overview, slugs] = await Promise.all([
-        fetchLeetCodeOverview(null, account.userSlug),
-        fetchUserProgressSlugs(null),
+        fetchLeetCodeOverview(account.userSlug),
+        fetchUserProgressSlugs(),
       ]);
       if (runRef.current !== run) return;
       setState({
