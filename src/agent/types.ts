@@ -12,6 +12,20 @@ export type AgentSessionScope =
       pageTitle: string;
     };
 
+export type AgentWorkspaceKind = "topic" | "page" | "custom";
+
+export type AgentWorkspace = {
+  schemaVersion: 1;
+  id: string;
+  name: string;
+  kind: AgentWorkspaceKind;
+  contextKey: string | null;
+  contextTitle: string | null;
+  createdAt: number;
+  updatedAt: number;
+  lastSessionId: string | null;
+};
+
 export type AgentToolCall = {
   id: string;
   name: string;
@@ -141,12 +155,14 @@ export type AgentStoredEvent =
 export type AgentSession = {
   schemaVersion: 1;
   id: string;
+  workspaceId?: string;
   title: string;
   mode: AgentSessionMode;
   scope: AgentSessionScope;
   model: string;
   createdAt: number;
   updatedAt: number;
+  pinned?: boolean;
   events: AgentStoredEvent[];
   proposals: AgentCodeProposal[];
 };

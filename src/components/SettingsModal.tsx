@@ -65,7 +65,7 @@ const categories: Array<{
 }> = [
   {
     id: "agent",
-    label: "模型与教练",
+    label: "模型与 Agent",
     description: "DeepSeek / OpenAI 兼容",
     icon: "spark",
   },
@@ -256,7 +256,7 @@ export function SettingsModal({
             {category === "agent" && (
               <section className="settings-category">
                 <header className="settings-category-head">
-                  <span className="eyebrow">模型与教练</span>
+                  <span className="eyebrow">模型与 Agent</span>
                   <h3>AI 模型连接</h3>
                   <p>
                     选择 DeepSeek 后只需填写 API Key；也可以接入任意
@@ -658,9 +658,9 @@ export function SettingsModal({
               <section className="settings-category">
                 <header className="settings-category-head">
                   <span className="eyebrow">快捷键与界面</span>
-                  <h3>工具窗口与按键</h3>
+                  <h3>标签页与按键</h3>
                   <p>
-                    左侧导航常驻图标栏，右侧 AI 教练默认展开；面板状态会保存在本机。
+                    左侧导航常驻图标栏；Agent 与各页面都在顶部标签栏中打开、切换和关闭。
                   </p>
                 </header>
                 <section className="settings-theme-block">
@@ -713,7 +713,7 @@ export function SettingsModal({
                     <kbd>{navShortcut}</kbd>
                   </div>
                   <div>
-                    <span>展开 / 收起右侧 AI 教练</span>
+                    <span>打开 / 返回 Agent 页</span>
                     <kbd>{agentShortcut}</kbd>
                   </div>
                   <div>
@@ -783,9 +783,9 @@ export function SettingsModal({
                     <p>训练进度、复习计划、笔记与代码草稿保存在本机。</p>
                   </article>
                   <article>
-                    <strong>教练会话</strong>
+                    <strong>Agent 工作区与会话</strong>
                     <p>
-                      独立保存在教练存储区，清理生成缓存不会删除已有会话。
+                      独立保存在 Agent 存储区，清理生成缓存不会删除已有工作区和会话。
                     </p>
                   </article>
                   <article>
@@ -809,7 +809,7 @@ export function SettingsModal({
                 : category === "agent"
                   ? "API Key 只保存在本机凭据文件或本机代理，不进入浏览器存储。"
                   : category === "storage"
-                    ? "清理生成缓存不会影响学习进度、笔记、草稿和教练会话。"
+                    ? "清理生成缓存不会影响学习进度、笔记、草稿和 Agent 工作区与会话。"
                     : "主题、工具窗口与快捷键更改会立即保存在本机。"}
           </p>
           {category === "learning" ? (

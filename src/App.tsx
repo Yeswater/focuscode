@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+} from "react";
 import type { AgentSurface } from "./agent/surface";
 import { AgentPanel } from "./components/AgentPanel";
 import { BrandMark } from "./components/BrandMark";
@@ -14,6 +21,10 @@ import { NowCoderWorkspace } from "./components/NowCoderWorkspace";
 import { PatternsView } from "./components/PatternsView";
 import { PlatformView } from "./components/PlatformView";
 import {
+  RecentPagesModal,
+  type RecentPageItem,
+} from "./components/RecentPagesModal";
+import {
   SettingsModal,
   type SettingsCategory,
 } from "./components/SettingsModal";
@@ -25,6 +36,27 @@ import {
   TrainingWorkspace,
   type TrainingStep,
 } from "./components/TrainingWorkspace";
+import { WindowTabs } from "./components/WindowTabs";
+import {
+  activateTab as activateTabInCollection,
+  canGoBackInTabs,
+  canGoForwardInTabs,
+  closeTab as closeTabInCollection,
+  contextTabForAgent,
+  createTabCollection,
+  mostRecentAgentTabId,
+  navigateTabsBack,
+  navigateTabsForward,
+  openNewAgentTab as openNewAgentTabInCollection,
+  openRecentPage as openRecentPageInCollection,
+  openTab as openTabInCollection,
+  tabTitleForLocation,
+  updateActiveTabLocation,
+  updateTabLocation,
+  type AppLocation,
+  type AppTab,
+  type TabCollection,
+} from "./lib/app-tabs";
 import { loadStoredAppData, useSnapshot } from "./lib/storage";
 import { preloadArea } from "./lib/persistence";
 import {
@@ -73,28 +105,17 @@ import type { CommandAction } from "./lib/command-search";
 import type {
   AppView,
   LeetCodeTarget,
-  TrainingSession,
 } from "./types";
-
-type WorkspaceSession = {
-  topicId: string;
-  kind: TrainingSession["kind"];
-  initialStep: TrainingStep;
-  key: number;
-};
-
-type AppLocation = {
-  view: AppView;
-  patternSelection?: string;
-  workspace: WorkspaceSession;
-  mockActive: boolean;
-  mockDuration: number;
-  leetcodeTarget?: LeetCodeTarget;
-  nowcoderTarget?: NowCoderProblemTarget;
-};
 
 const SIDEBAR_STORAGE_KEY = "focuscode.navRail.collapsed";
 const themeCodec = createJsonCodec(normalizeTheme);
+const topicTitleById = new Map(
+  topics.map((topic) => [topic.id, topic.title]),
+);
+
+function resolveTopicTitle(topicId: string) {
+  return topicTitleById.get(topicId) ?? topicId;
+}
 
 function createInitialLocation(): AppLocation {
   return {
@@ -110,54 +131,30 @@ function createInitialLocation(): AppLocation {
   };
 }
 
-function sameLocation(left: AppLocation, right: AppLocation) {
-  return (
-    left.view === right.view &&
-    left.patternSelection === right.patternSelection &&
-    left.mockActive === right.mockActive &&
-    left.mockDuration === right.mockDuration &&
-    sameLeetCodeTarget(left.leetcodeTarget, right.leetcodeTarget) &&
-    sameNowCoderTarget(left.nowcoderTarget, right.nowcoderTarget) &&
-    left.workspace.topicId === right.workspace.topicId &&
-    left.workspace.kind === right.workspace.kind &&
-    left.workspace.initialStep === right.workspace.initialStep &&
-    left.workspace.key === right.workspace.key
-  );
-}
+type ScopedTrainingWorkspaceProps = ComponentProps<typeof TrainingWorkspace> & {
+  tabId: string;
+  onRegisterAgentSurface: (
+    tabId: string,
+    surface: AgentSurface | null,
+  ) => void;
+};
 
-function sameLeetCodeTarget(
-  left: LeetCodeTarget | undefined,
-  right: LeetCodeTarget | undefined,
-) {
-  if (left === right) return true;
-  if (!left || !right) return false;
-  return (
-    left.slug === right.slug &&
-    left.source === right.source &&
-    left.title === right.title &&
-    left.difficulty === right.difficulty &&
-    left.paidOnly === right.paidOnly &&
-    left.questionNumber === right.questionNumber &&
-    left.isFavorite === right.isFavorite
+function ScopedTrainingWorkspace({
+  tabId,
+  onRegisterAgentSurface,
+  ...props
+}: ScopedTrainingWorkspaceProps) {
+  const handleAgentSurfaceChange = useCallback(
+    (surface: AgentSurface | null) => {
+      onRegisterAgentSurface(tabId, surface);
+    },
+    [onRegisterAgentSurface, tabId],
   );
-}
-
-function sameNowCoderTarget(
-  left: NowCoderProblemTarget | undefined,
-  right: NowCoderProblemTarget | undefined,
-) {
-  if (left === right) return true;
-  if (!left || !right) return false;
   return (
-    left.uuid === right.uuid &&
-    left.questionId === right.questionId &&
-    left.title === right.title &&
-    left.number === right.number &&
-    left.difficulty === right.difficulty &&
-    left.memberOnly === right.memberOnly &&
-    left.tpId === right.tpId &&
-    left.tqId === right.tqId &&
-    left.codingProblemId === right.codingProblemId
+    <TrainingWorkspace
+      {...props}
+      onAgentSurfaceChange={handleAgentSurfaceChange}
+    />
   );
 }
 
@@ -201,22 +198,21 @@ function AppContent() {
     archiveSolutionNote,
     deleteArchivedNote,
   } = useSnapshot();
-  const [location, setLocation] = useState<AppLocation>(createInitialLocation);
+  const [tabState, setTabState] = useState<TabCollection>(() =>
+    createTabCollection(createInitialLocation()),
+  );
+  const tabStateRef = useRef(tabState);
+  tabStateRef.current = tabState;
+  const activeTab =
+    tabState.tabs.find((tab) => tab.id === tabState.activeTabId) ??
+    tabState.tabs[0];
+  const location = activeTab.location;
   const locationRef = useRef(location);
-  const historyRef = useRef<{ entries: AppLocation[]; index: number }>({
-    entries: [location],
-    index: 0,
-  });
+  locationRef.current = location;
   const [sidebarCollapsed, setSidebarCollapsed] = usePersistentValue(
     "learning",
     `setting:${SIDEBAR_STORAGE_KEY}`,
     true,
-    booleanCodec(),
-  );
-  const [agentCollapsed, setAgentCollapsed] = usePersistentValue(
-    "learning",
-    "setting:focuscode.agentPanel.collapsed",
-    false,
     booleanCodec(),
   );
   const [theme, setTheme] = usePersistentValue(
@@ -225,14 +221,33 @@ function AppContent() {
     DEFAULT_THEME,
     themeCodec,
   );
-  const [activeAgentSurface, setActiveAgentSurface] =
-    useState<AgentSurface | null>(null);
+  const [agentSurfaces, setAgentSurfaces] = useState<
+    Record<string, AgentSurface>
+  >({});
+  const registerAgentSurface = useCallback(
+    (tabId: string, surface: AgentSurface | null) => {
+      setAgentSurfaces((current) => {
+        if (surface) {
+          if (current[tabId] === surface) return current;
+          return { ...current, [tabId]: surface };
+        }
+        if (!(tabId in current)) return current;
+        const next = { ...current };
+        delete next[tabId];
+        return next;
+      });
+    },
+    [],
+  );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsCategory, setSettingsCategory] =
     useState<SettingsCategory>("agent");
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const searchOpenRef = useRef(false);
+  const [recentPagesOpen, setRecentPagesOpen] = useState(false);
+  const recentPagesOpenRef = useRef(false);
+  const agentTabSeqRef = useRef(0);
   const [leetcodeAccount, setLeetcodeAccount] = useState<LeetCodeAccount>(
     disconnectedLeetCodeAccount,
   );
@@ -291,15 +306,7 @@ function AppContent() {
   const loginRunRef = useRef(0);
   const nowCoderLoginPollRef = useRef<number | null>(null);
   const nowCoderLoginRunRef = useRef(0);
-  const {
-    view,
-    patternSelection,
-    workspace,
-    mockActive,
-    mockDuration,
-    leetcodeTarget,
-    nowcoderTarget,
-  } = location;
+  const { view, workspace } = location;
 
   const recommendation = useMemo(
     () => getRecommendation(snapshot, topics),
@@ -320,45 +327,74 @@ function AppContent() {
   const activeTopic =
     topics.find((topic) => topic.id === workspace.topicId) ?? topics[0];
 
-  function scrollTop() {
-    window.scrollTo(0, 0);
-    document
-      .querySelectorAll<HTMLElement>(".page, .workspace-page")
-      .forEach((element) => {
-        element.scrollTop = 0;
-      });
+  function applyTabState(next: TabCollection) {
+    if (next === tabStateRef.current) return;
+    tabStateRef.current = next;
+    const nextActive =
+      next.tabs.find((tab) => tab.id === next.activeTabId) ?? next.tabs[0];
+    locationRef.current = nextActive.location;
+    setTabState(next);
   }
 
-  function applyLocation(next: AppLocation) {
-    locationRef.current = next;
-    setLocation(next);
+  function openLocation(next: AppLocation) {
+    applyTabState(openTabInCollection(tabStateRef.current, next));
   }
 
-  function commitLocation(next: AppLocation) {
-    if (sameLocation(locationRef.current, next)) return;
-    const history = historyRef.current;
-    const entries = [...history.entries.slice(0, history.index + 1), next];
-    historyRef.current = { entries, index: entries.length - 1 };
-    applyLocation(next);
-    scrollTop();
+  function replaceActiveLocation(next: AppLocation) {
+    applyTabState(updateActiveTabLocation(tabStateRef.current, next));
+  }
+
+  function activateTab(tabId: string) {
+    applyTabState(activateTabInCollection(tabStateRef.current, tabId));
+  }
+
+  function closeTab(tabId: string) {
+    applyTabState(
+      closeTabInCollection(
+        tabStateRef.current,
+        tabId,
+        createInitialLocation(),
+      ),
+    );
+  }
+
+  function openNewAgentTab() {
+    agentTabSeqRef.current += 1;
+    applyTabState(
+      openNewAgentTabInCollection(
+        tabStateRef.current,
+        locationRef.current,
+        `new-${agentTabSeqRef.current}`,
+      ),
+    );
+  }
+
+  function openRecentPage(tabId: string) {
+    setRecentPagesOpen(false);
+    applyTabState(openRecentPageInCollection(tabStateRef.current, tabId));
+  }
+
+  function syncPracticeStepForTab(tabId: string, nextStep: TrainingStep) {
+    const collection = tabStateRef.current;
+    const tab = collection.tabs.find((item) => item.id === tabId);
+    if (!tab || tab.location.workspace.initialStep === nextStep) return;
+    applyTabState(
+      updateTabLocation(collection, tabId, {
+        ...tab.location,
+        workspace: {
+          ...tab.location.workspace,
+          initialStep: nextStep,
+        },
+      }),
+    );
   }
 
   function goBack() {
-    const history = historyRef.current;
-    if (history.index <= 0) return;
-    const index = history.index - 1;
-    historyRef.current = { entries: history.entries, index };
-    applyLocation(history.entries[index]);
-    scrollTop();
+    applyTabState(navigateTabsBack(tabStateRef.current));
   }
 
   function goForward() {
-    const history = historyRef.current;
-    if (history.index >= history.entries.length - 1) return;
-    const index = history.index + 1;
-    historyRef.current = { entries: history.entries, index };
-    applyLocation(history.entries[index]);
-    scrollTop();
+    applyTabState(navigateTabsForward(tabStateRef.current));
   }
 
   function startTopic(
@@ -367,7 +403,7 @@ function AppContent() {
     initialStep: TrainingStep = "understand",
   ) {
     const current = locationRef.current;
-    commitLocation({
+    openLocation({
       ...current,
       view: "practice",
       mockActive: false,
@@ -392,7 +428,7 @@ function AppContent() {
       );
       return;
     }
-    commitLocation({
+    openLocation({
       ...current,
       view: nextView,
       mockActive: nextView === "mock" ? false : current.mockActive,
@@ -404,7 +440,7 @@ function AppContent() {
   }
 
   function openPatterns(patternId?: string) {
-    commitLocation({
+    openLocation({
       ...locationRef.current,
       view: "patterns",
       patternSelection: patternId,
@@ -416,7 +452,7 @@ function AppContent() {
   function openLeetCodeList() {
     const current = locationRef.current;
     if (current.view === "leetcode" && !current.leetcodeTarget) return;
-    commitLocation({
+    openLocation({
       ...current,
       view: "leetcode",
       mockActive: false,
@@ -427,7 +463,7 @@ function AppContent() {
 
   function openLeetCodeProblem(target: LeetCodeTarget) {
     const current = locationRef.current;
-    commitLocation({
+    openLocation({
       ...current,
       view: "leetcode",
       mockActive: false,
@@ -448,7 +484,7 @@ function AppContent() {
   function openNowCoderList() {
     const current = locationRef.current;
     if (current.view === "nowcoder" && !current.nowcoderTarget) return;
-    commitLocation({
+    openLocation({
       ...current,
       view: "nowcoder",
       mockActive: false,
@@ -459,7 +495,7 @@ function AppContent() {
 
   function openNowCoderProblem(target: NowCoderProblemTarget) {
     const current = locationRef.current;
-    commitLocation({
+    openLocation({
       ...current,
       view: "nowcoder",
       mockActive: false,
@@ -474,7 +510,7 @@ function AppContent() {
 
   function startMock(topicId: string, durationMinutes: number) {
     const current = locationRef.current;
-    commitLocation({
+    openLocation({
       ...current,
       view: "mock",
       mockDuration: durationMinutes,
@@ -491,7 +527,7 @@ function AppContent() {
   }
 
   function leaveMockWorkspace() {
-    commitLocation({
+    replaceActiveLocation({
       ...locationRef.current,
       mockActive: false,
     });
@@ -518,37 +554,25 @@ function AppContent() {
       case "open-shortcuts":
         setShortcutsOpen(true);
         break;
+      case "new-agent":
+        openNewAgentTab();
+        break;
       case "toggle-sidebar":
         setSidebarCollapsed((current) => !current);
         break;
     }
   }
 
-  function syncPracticeStep(nextStep: TrainingStep) {
-    const current = locationRef.current;
-    if (current.workspace.initialStep === nextStep) return;
-    const updated: AppLocation = {
-      ...current,
-      workspace: { ...current.workspace, initialStep: nextStep },
-    };
-    locationRef.current = updated;
-    const history = historyRef.current;
-    const entries = [...history.entries];
-    entries[history.index] = updated;
-    historyRef.current = { entries, index: history.index };
-    setLocation(updated);
-  }
-
-  function nextTopic() {
+  function nextTopic(currentTopicId = activeTopic.id) {
     const currentIndex = topics.findIndex(
-      (topic) => topic.id === activeTopic.id,
+      (topic) => topic.id === currentTopicId,
     );
     const candidates = [...topics.slice(currentIndex + 1), ...topics.slice(0, currentIndex)];
     const next =
       candidates.find(
         (topic) =>
           snapshot.progress[topic.id]?.status !== "mastered" &&
-          topic.id !== activeTopic.id,
+          topic.id !== currentTopicId,
       ) ?? candidates[0];
     startTopic(next.id, "focused", "understand");
   }
@@ -843,6 +867,10 @@ function AppContent() {
   }, [searchOpen]);
 
   useEffect(() => {
+    recentPagesOpenRef.current = recentPagesOpen;
+  }, [recentPagesOpen]);
+
+  useEffect(() => {
     function handleGlobalShortcut(event: KeyboardEvent) {
       if (event.defaultPrevented) return;
       const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -861,8 +889,45 @@ function AppContent() {
         } else {
           setSettingsOpen(false);
           setShortcutsOpen(false);
+          setRecentPagesOpen(false);
           setSearchOpen(true);
         }
+        return;
+      }
+      if (
+        singlePrimaryModifier &&
+        !event.altKey &&
+        !event.shiftKey &&
+        (event.code === "KeyE" || event.key.toLowerCase() === "e")
+      ) {
+        event.preventDefault();
+        if (event.repeat) return;
+        if (recentPagesOpenRef.current) {
+          setRecentPagesOpen(false);
+          return;
+        }
+        if (
+          document.querySelector('[aria-modal="true"]') &&
+          !searchOpenRef.current
+        ) {
+          return;
+        }
+        setSettingsOpen(false);
+        setShortcutsOpen(false);
+        setSearchOpen(false);
+        setRecentPagesOpen(true);
+        return;
+      }
+      if (
+        singlePrimaryModifier &&
+        !event.altKey &&
+        !event.shiftKey &&
+        (event.code === "KeyN" || event.key.toLowerCase() === "n")
+      ) {
+        event.preventDefault();
+        if (event.repeat) return;
+        if (document.querySelector('[aria-modal="true"]')) return;
+        openNewAgentTab();
         return;
       }
       if (searchOpenRef.current) return;
@@ -877,18 +942,39 @@ function AppContent() {
         setSidebarCollapsed((current) => !current);
         return;
       }
-      const rightPanelShortcut = isMac
+      const agentPageShortcut = isMac
         ? event.metaKey && event.ctrlKey && !event.altKey
         : event.ctrlKey && event.altKey && !event.metaKey;
       if (
-        rightPanelShortcut &&
+        agentPageShortcut &&
         !event.shiftKey &&
         !event.repeat &&
         (event.code === "KeyB" || event.key.toLowerCase() === "b")
       ) {
         if (document.querySelector('[aria-modal="true"]')) return;
         event.preventDefault();
-        setAgentCollapsed((current) => !current);
+        if (locationRef.current.view === "agent") {
+          applyTabState(navigateTabsBack(tabStateRef.current));
+          return;
+        }
+        const recentAgentTabId = mostRecentAgentTabId(tabStateRef.current);
+        if (recentAgentTabId) {
+          applyTabState(
+            activateTabInCollection(
+              tabStateRef.current,
+              recentAgentTabId,
+            ),
+          );
+        } else {
+          applyTabState(
+            openTabInCollection(tabStateRef.current, {
+              ...locationRef.current,
+              view: "agent",
+              leetcodeTarget: undefined,
+              nowcoderTarget: undefined,
+            }),
+          );
+        }
         return;
       }
       if (
@@ -970,22 +1056,10 @@ function AppContent() {
     return () => window.removeEventListener("keydown", handleGlobalShortcut);
   }, []);
 
-  const pageTitle =
-    view === "home"
-      ? "今日计划"
-      : view === "hot200"
-        ? "Hot 200"
-        : view === "leetcode"
-          ? leetcodeTarget?.title ?? "LeetCode 题库"
-          : view === "nowcoder"
-            ? nowcoderTarget?.title ?? "牛客题库"
-            : view === "practice" || view === "mock"
-              ? activeTopic.title
-              : view === "patterns"
-                ? patternSelection
-                  ? `题型速查 · ${patternSelection}`
-                  : "题型速查"
-                : "讲解工坊";
+  const contextTab = contextTabForAgent(tabState);
+  const contextLocation = contextTab?.location ?? location;
+  const contextView = contextLocation.view;
+  const pageTitle = tabTitleForLocation(contextLocation, resolveTopicTitle);
   const progressItems = Object.values(snapshot.progress);
   const attemptedCount = progressItems.filter((item) => item.attempts > 0).length;
   const masteredCount = progressItems.filter(
@@ -996,36 +1070,65 @@ function AppContent() {
     `学习目标：${snapshot.profile.targetDays} 天，每天 ${snapshot.profile.dailyMinutes} 分钟，当前阶段 ${snapshot.profile.level}`,
     `学习概况：已练习 ${attemptedCount}/${topics.length} 题，掌握 ${masteredCount} 题，到期复习 ${dueTopics.length} 题，面试就绪度 ${readiness.score}`,
     `训练记录：完成 ${snapshot.sessions.length} 次训练，连续学习 ${snapshot.streakDays} 天，累计专注 ${Math.round(snapshot.totalFocusSeconds / 60)} 分钟`,
-    view === "leetcode"
+    contextView === "leetcode"
       ? `LeetCode：${leetcodeAccount.connected ? `已连接 ${leetcodeAccount.username ?? "账号"}` : "未连接"}，同步已解决 ${leetcodeSync.solved.size} 题，尝试过 ${leetcodeSync.attempted.size} 题`
-      : view === "nowcoder"
+      : contextView === "nowcoder"
         ? `牛客：${nowCoderAccount.connected ? `已连接 ${nowCoderAccount.username ?? "账号"}` : "未连接"}`
-        : view === "hot200"
+        : contextView === "hot200"
           ? `Hot 200：已完成 ${Object.values(snapshot.hot200Progress).filter((status) => status === "done").length} 题`
           : "",
   ]
     .filter(Boolean)
     .join("\n");
+  const isTrainingContext =
+    contextView === "practice" ||
+    (contextView === "mock" && contextLocation.mockActive);
+  const fallbackTrainingTopic = isTrainingContext
+    ? (topics.find(
+        (topic) => topic.id === contextLocation.workspace.topicId,
+      ) ?? topics[0])
+    : null;
   const fallbackAgentSurface: AgentSurface = {
-    getProblem: () => ({
-      kind: "page",
-      platform: "local",
-      topicId: `page:${view}`,
-      title: pageTitle,
-      difficulty: "",
-      pattern: "应用页面",
-      prompt: pageSummary,
-      clarifyQuestions: [],
-      starterCode: "",
-      code: "",
-      revision: 0,
-      lastRun: null,
-      capabilities: {
-        localRun: false,
-        applyEdit: false,
-        referenceSolution: false,
-      },
-    }),
+    getProblem: () =>
+      fallbackTrainingTopic
+        ? {
+            kind: "problem",
+            platform: "local",
+            topicId: fallbackTrainingTopic.id,
+            title: fallbackTrainingTopic.title,
+            difficulty: fallbackTrainingTopic.difficulty,
+            pattern: fallbackTrainingTopic.pattern,
+            prompt: fallbackTrainingTopic.prompt,
+            clarifyQuestions: fallbackTrainingTopic.clarifyQuestions,
+            starterCode: fallbackTrainingTopic.starterCode,
+            code: "",
+            revision: 0,
+            lastRun: null,
+            capabilities: {
+              localRun: false,
+              applyEdit: false,
+              referenceSolution: false,
+            },
+          }
+        : {
+            kind: "page",
+            platform: "local",
+            topicId: `page:${contextView}`,
+            title: pageTitle,
+            difficulty: "",
+            pattern: "应用页面",
+            prompt: pageSummary,
+            clarifyQuestions: [],
+            starterCode: "",
+            code: "",
+            revision: 0,
+            lastRun: null,
+            capabilities: {
+              localRun: false,
+              applyEdit: false,
+              referenceSolution: false,
+            },
+          },
     runSamples: async () => {
       throw new Error("当前页面没有可运行的本地题目代码。");
     },
@@ -1054,35 +1157,61 @@ function AppContent() {
       message: "请返回对应题目训练页后再撤销这次修改。",
     }),
   };
+  const activeContextSurface = contextTab
+    ? agentSurfaces[contextTab.id] ?? null
+    : null;
   const resolvedAgentSurface =
-    (view === "practice" || (view === "mock" && mockActive)) &&
-    activeAgentSurface
-      ? activeAgentSurface
+    contextTab &&
+    isTrainingContext &&
+    activeContextSurface
+      ? activeContextSurface
       : fallbackAgentSurface;
+  let agentTabOrdinal = 0;
+  const windowTabs = tabState.tabs.map((tab) => {
+    let title = tabTitleForLocation(tab.location, resolveTopicTitle);
+    if (tab.location.view === "agent") {
+      agentTabOrdinal += 1;
+      if (agentTabOrdinal > 1) title = `${title} ${agentTabOrdinal}`;
+    }
+    return {
+      id: tab.id,
+      title,
+      view: tab.location.view,
+    };
+  });
+  const windowTabTitleById = new Map(
+    windowTabs.map((tab) => [tab.id, tab.title] as const),
+  );
+  const openTabIds = new Set(tabState.tabs.map((tab) => tab.id));
+  const recentPageItems: RecentPageItem[] = tabState.recentPages.map(
+    (entry) => ({
+      tabId: entry.tabId,
+      title:
+        windowTabTitleById.get(entry.tabId) ??
+        tabTitleForLocation(entry.location, resolveTopicTitle),
+      view: entry.location.view,
+      isOpen: openTabIds.has(entry.tabId),
+      isActive: entry.tabId === tabState.activeTabId,
+    }),
+  );
 
-  return (
-    <div
-      className={`app-shell ${
-        sidebarCollapsed ? "is-sidebar-collapsed" : ""
-      }`}
-    >
-      <Sidebar
-        view={view}
-        collapsed={sidebarCollapsed}
-        profile={snapshot.profile}
-        leetcodeAccount={leetcodeAccount}
-        nowCoderAccount={nowCoderAccount}
-        readiness={readiness.score}
-        onToggleCollapsed={() => setSidebarCollapsed((current) => !current)}
-        onNavigate={navigate}
-        onOpenLearningSettings={() => openSettings("learning")}
-        onOpenAccountSettings={() => openSettings("accounts")}
-      />
+  function renderTabView(tab: AppTab, active: boolean) {
+    const {
+      view: tabView,
+      workspace: tabWorkspace,
+      mockActive: tabMockActive,
+      mockDuration: tabMockDuration,
+      leetcodeTarget: tabLeetCodeTarget,
+      nowcoderTarget: tabNowCoderTarget,
+      patternSelection: tabPatternSelection,
+      agentStartNewSession: tabAgentStartNewSession,
+    } = tab.location;
+    const tabTopic =
+      topics.find((topic) => topic.id === tabWorkspace.topicId) ?? topics[0];
 
-      <div className="app-workspace">
-        <div className="app-content">
-          <div className="app-main-view">
-        {view === "home" && (
+    switch (tabView) {
+      case "home":
+        return (
           <HomeView
             snapshot={snapshot}
             readiness={readiness}
@@ -1093,9 +1222,9 @@ function AppContent() {
             onOpenPatterns={openPatterns}
             onOpenGoal={() => openSettings("learning")}
           />
-        )}
-
-        {view === "hot200" && (
+        );
+      case "hot200":
+        return (
           <Hot200View
             snapshot={snapshot}
             topics={topics}
@@ -1106,78 +1235,88 @@ function AppContent() {
             }
             onOpenLeetCode={openLeetCodeProblem}
             onSetStatus={setHot200Status}
+            onDeleteArchivedNote={deleteArchivedNote}
           />
-        )}
-
-        {view === "leetcode" &&
-          (leetcodeTarget ? (
-            <LeetCodeWorkspace
-              key={`${leetcodeTarget.slug}-${leetcodeTarget.source ?? "list"}`}
-              target={leetcodeTarget}
-              leetcodeAccount={leetcodeAccount}
-              leetcodeStatus={
-                leetcodeSync.solved.has(leetcodeTarget.slug)
-                  ? "solved"
-                  : leetcodeSync.attempted.has(leetcodeTarget.slug)
-                    ? "attempted"
-                    : "none"
-              }
-              onBack={closeLeetCodeWorkspace}
-              onSubmission={recordSubmission}
-              onRefreshSync={leetcodeSync.refresh}
-            />
-          ) : (
-            <LeetCodePage
-              leetcodeAccount={leetcodeAccount}
-              leetcodeSync={leetcodeSync}
-              onOpenProblem={openLeetCodeProblem}
-              onOpenSettings={() => openSettings("accounts")}
-            />
-          ))}
-
-        {view === "nowcoder" &&
-          (nowcoderTarget ? (
-            <NowCoderWorkspace
-              key={`${nowcoderTarget.uuid}-${nowcoderTarget.tqId ?? ""}`}
-              target={nowcoderTarget}
-              account={nowCoderAccount}
-              loginBusy={nowCoderLoginBusy}
-              accountRestoreBusy={nowCoderRestoreBusy}
-              onBack={closeNowCoderWorkspace}
-              onLogin={() => void handleLoginNowCoder()}
-              onRestore={() => void handleRestoreNowCoder()}
-              onCancelLogin={() => void handleCancelNowCoderLogin()}
-              onSubmission={recordSubmission}
-            />
-          ) : (
-            <NowCoderPage
-              account={nowCoderAccount}
-              loginBusy={nowCoderLoginBusy}
-              restoreBusy={nowCoderRestoreBusy}
-              loginMessage={nowCoderLoginMessage}
-              onOpenProblem={openNowCoderProblem}
-              onLogin={() => void handleLoginNowCoder()}
-              onRestore={() => void handleRestoreNowCoder()}
-              onCancelLogin={() => void handleCancelNowCoderLogin()}
-              onLogout={() => void handleLogoutNowCoder()}
-            />
-          ))}
-
-        {view === "practice" && (
-          <TrainingWorkspace
-            key={`${workspace.kind}-${workspace.topicId}-${workspace.key}`}
-            topic={activeTopic}
+        );
+      case "leetcode":
+        return tabLeetCodeTarget ? (
+          <LeetCodeWorkspace
+            key={`${tabLeetCodeTarget.slug}-${tabLeetCodeTarget.source ?? "list"}`}
+            target={tabLeetCodeTarget}
+            leetcodeAccount={leetcodeAccount}
+            leetcodeStatus={
+              leetcodeSync.solved.has(tabLeetCodeTarget.slug)
+                ? "solved"
+                : leetcodeSync.attempted.has(tabLeetCodeTarget.slug)
+                  ? "attempted"
+                  : "none"
+            }
+            active={active}
+            onBack={closeLeetCodeWorkspace}
+            onSubmission={recordSubmission}
+            onRefreshSync={leetcodeSync.refresh}
+          />
+        ) : (
+          <LeetCodePage
+            leetcodeAccount={leetcodeAccount}
+            leetcodeSync={leetcodeSync}
+            archivedNotes={snapshot.archivedNotes}
+            onOpenProblem={openLeetCodeProblem}
+            onOpenSettings={() => openSettings("accounts")}
+            onDeleteArchivedNote={deleteArchivedNote}
+          />
+        );
+      case "nowcoder":
+        return tabNowCoderTarget ? (
+          <NowCoderWorkspace
+            key={`${tabNowCoderTarget.uuid}-${tabNowCoderTarget.tqId ?? ""}`}
+            target={tabNowCoderTarget}
+            account={nowCoderAccount}
+            loginBusy={nowCoderLoginBusy}
+            accountRestoreBusy={nowCoderRestoreBusy}
+            active={active}
+            onBack={closeNowCoderWorkspace}
+            onLogin={() => void handleLoginNowCoder()}
+            onRestore={() => void handleRestoreNowCoder()}
+            onCancelLogin={() => void handleCancelNowCoderLogin()}
+            onSubmission={recordSubmission}
+          />
+        ) : (
+          <NowCoderPage
+            account={nowCoderAccount}
+            loginBusy={nowCoderLoginBusy}
+            restoreBusy={nowCoderRestoreBusy}
+            loginMessage={nowCoderLoginMessage}
+            archivedNotes={snapshot.archivedNotes}
+            onOpenProblem={openNowCoderProblem}
+            onLogin={() => void handleLoginNowCoder()}
+            onRestore={() => void handleRestoreNowCoder()}
+            onCancelLogin={() => void handleCancelNowCoderLogin()}
+            onLogout={() => void handleLogoutNowCoder()}
+            onDeleteArchivedNote={deleteArchivedNote}
+          />
+        );
+      case "practice":
+        return (
+          <ScopedTrainingWorkspace
+            key={`${tabWorkspace.kind}-${tabWorkspace.topicId}-${tabWorkspace.key}`}
+            tabId={tab.id}
+            onRegisterAgentSurface={registerAgentSurface}
+            active={active}
+            topic={tabTopic}
             snapshot={snapshot}
             mode="practice"
             sessionKind={
-              workspace.kind === "mock" ? "focused" : workspace.kind
+              tabWorkspace.kind === "mock" ? "focused" : tabWorkspace.kind
             }
-            initialStep={workspace.initialStep}
+            initialStep={tabWorkspace.initialStep}
             onBack={() => navigate("home")}
-            onStepChange={syncPracticeStep}
+            onStepChange={(nextStep) =>
+              syncPracticeStepForTab(tab.id, nextStep)
+            }
             onSubmission={(result, code) => {
               recordSubmission({
-                topicId: activeTopic.id,
+                topicId: tabTopic.id,
                 code,
                 passed: result.passed,
                 passedCount: result.passedCount,
@@ -1189,73 +1328,65 @@ function AppContent() {
             onComplete={completeTraining}
             onSaveVideo={saveVideo}
             onOpenPatterns={openPatterns}
-            onNextTopic={nextTopic}
-            onAgentSurfaceChange={setActiveAgentSurface}
+            onNextTopic={() => nextTopic(tabTopic.id)}
             onDeleteArchivedNote={deleteArchivedNote}
           />
-        )}
-
-        {view === "mock" &&
-          (mockActive ? (
-            <TrainingWorkspace
-              key={`mock-${workspace.topicId}-${workspace.key}`}
-              topic={activeTopic}
-              snapshot={snapshot}
-              mode="mock"
-              sessionKind="mock"
-              mockDurationMinutes={mockDuration}
-              initialStep="understand"
-              onBack={leaveMockWorkspace}
-              onSubmission={(result, code) => {
-                recordSubmission({
-                  topicId: activeTopic.id,
-                  code,
-                  passed: result.passed,
-                  passedCount: result.passedCount,
-                  totalCount: result.totalCount,
-                  durationMs: result.durationMs,
-                  output: result.output,
-                });
-              }}
-              onComplete={completeTraining}
-              onSaveVideo={saveVideo}
-              onOpenPatterns={openPatterns}
-              onAgentSurfaceChange={setActiveAgentSurface}
-              onDeleteArchivedNote={deleteArchivedNote}
-            />
-          ) : (
-            <MockSetup
-              topics={topics}
-              recommended={recommendation.topic}
-              onStart={startMock}
-            />
-          ))}
-
-        {view === "patterns" && (
-          <PatternsView
-            key={patternSelection ?? "all"}
+        );
+      case "mock":
+        return tabMockActive ? (
+          <ScopedTrainingWorkspace
+            key={`mock-${tabWorkspace.topicId}-${tabWorkspace.key}`}
+            tabId={tab.id}
+            onRegisterAgentSurface={registerAgentSurface}
+            active={active}
+            topic={tabTopic}
+            snapshot={snapshot}
+            mode="mock"
+            sessionKind="mock"
+            mockDurationMinutes={tabMockDuration}
+            initialStep="understand"
+            onBack={leaveMockWorkspace}
+            onSubmission={(result, code) => {
+              recordSubmission({
+                topicId: tabTopic.id,
+                code,
+                passed: result.passed,
+                passedCount: result.passedCount,
+                totalCount: result.totalCount,
+                durationMs: result.durationMs,
+                output: result.output,
+              });
+            }}
+            onComplete={completeTraining}
+            onSaveVideo={saveVideo}
+            onOpenPatterns={openPatterns}
+            onDeleteArchivedNote={deleteArchivedNote}
+          />
+        ) : (
+          <MockSetup
             topics={topics}
-            initialPatternId={patternSelection}
+            recommended={recommendation.topic}
+            onStart={startMock}
+          />
+        );
+      case "patterns":
+        return (
+          <PatternsView
+            key={tabPatternSelection ?? "all"}
+            topics={topics}
+            initialPatternId={tabPatternSelection}
             onPractice={(topicId) =>
               startTopic(topicId, "focused", "understand")
             }
           />
-        )}
-
-        {view === "library" && (
-          <PlatformView
-            snapshot={snapshot}
-            onSaveVideo={saveVideo}
-          />
-        )}
-          </div>
-
+        );
+      case "library":
+        return <PlatformView snapshot={snapshot} onSaveVideo={saveVideo} />;
+      case "agent":
+        return (
           <AgentPanel
             surface={resolvedAgentSurface}
-            collapsed={agentCollapsed}
-            onToggleCollapsed={() =>
-              setAgentCollapsed((current) => !current)
-            }
+            startInNewSession={tabAgentStartNewSession}
             onOpenModelSettings={() => openSettings("agent")}
             onOpenSettings={() => openSettings()}
             onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -1263,13 +1394,73 @@ function AppContent() {
               archiveSolutionNote(note);
             }}
           />
-        </div>
-        <StatusBar
-          readiness={readiness.score}
-          focusMinutes={Math.round(snapshot.totalFocusSeconds / 60)}
-          runtimeLabel={isTauriRuntime() ? "桌面端" : "浏览器预览"}
-          onOpenShortcuts={() => setShortcutsOpen(true)}
+        );
+    }
+  }
+
+  return (
+    <>
+      <div className="app-frame">
+        <WindowTabs
+          tabs={windowTabs}
+          activeTabId={tabState.activeTabId}
+          canGoBack={canGoBackInTabs(tabState)}
+          canGoForward={canGoForwardInTabs(tabState)}
+          onBack={goBack}
+          onForward={goForward}
+          onActivate={activateTab}
+          onClose={closeTab}
+          onOpenView={navigate}
         />
+        <div
+          className={`app-shell ${
+            sidebarCollapsed ? "is-sidebar-collapsed" : ""
+          }`}
+        >
+          <Sidebar
+            view={view}
+            collapsed={sidebarCollapsed}
+            profile={snapshot.profile}
+            leetcodeAccount={leetcodeAccount}
+            nowCoderAccount={nowCoderAccount}
+            readiness={readiness.score}
+            onToggleCollapsed={() =>
+              setSidebarCollapsed((current) => !current)
+            }
+            onNavigate={navigate}
+            onOpenLearningSettings={() => openSettings("learning")}
+            onOpenAccountSettings={() => openSettings("accounts")}
+          />
+
+          <div className="app-workspace">
+            <div className="app-content">
+              <div className="app-main-view">
+                {tabState.tabs.map((tab) => {
+                  const active = tab.id === tabState.activeTabId;
+                  return (
+                    <div
+                      key={tab.id}
+                      className={`app-tab-panel ${
+                        active ? "is-active" : ""
+                      }`}
+                      aria-hidden={!active}
+                      inert={!active}
+                    >
+                      {renderTabView(tab, active)}
+                    </div>
+                  );
+                })}
+              </div>
+
+            </div>
+            <StatusBar
+              readiness={readiness.score}
+              focusMinutes={Math.round(snapshot.totalFocusSeconds / 60)}
+              runtimeLabel={isTauriRuntime() ? "桌面端" : "浏览器预览"}
+              onOpenShortcuts={() => setShortcutsOpen(true)}
+            />
+          </div>
+        </div>
       </div>
 
       {settingsOpen && (
@@ -1317,7 +1508,14 @@ function AppContent() {
           onClose={() => setSearchOpen(false)}
         />
       )}
+      {recentPagesOpen && (
+        <RecentPagesModal
+          items={recentPageItems}
+          onSelect={openRecentPage}
+          onClose={() => setRecentPagesOpen(false)}
+        />
+      )}
       <StorageNotice storage={storage} />
-    </div>
+    </>
   );
 }

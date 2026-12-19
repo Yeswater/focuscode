@@ -1,8 +1,9 @@
 import type { AppView, LearningProfile } from "../types";
 import type { LeetCodeAccount } from "../lib/leetcode-account";
 import type { NowCoderAccount } from "../lib/nowcoder-account";
+import { navigationItems } from "../lib/navigation";
 import { BrandMark } from "./BrandMark";
-import { Icon, type IconName } from "./Icon";
+import { Icon } from "./Icon";
 
 type SidebarProps = {
   view: AppView;
@@ -16,21 +17,6 @@ type SidebarProps = {
   onOpenLearningSettings: () => void;
   onOpenAccountSettings: () => void;
 };
-
-const navItems: Array<{
-  view: AppView;
-  label: string;
-  icon: IconName;
-}> = [
-  { view: "home", label: "今日计划", icon: "home" },
-  { view: "hot200", label: "Hot 200", icon: "hot200" },
-  { view: "leetcode", label: "LeetCode", icon: "leetcode" },
-  { view: "nowcoder", label: "牛客", icon: "nowcoder" },
-  { view: "practice", label: "限时手撕", icon: "practice" },
-  { view: "mock", label: "模拟面试", icon: "mock" },
-  { view: "patterns", label: "速查手册", icon: "patterns" },
-  { view: "library", label: "讲解工坊", icon: "library" },
-];
 
 export function Sidebar({
   view,
@@ -100,7 +86,7 @@ export function Sidebar({
 
         <nav className="side-nav" aria-label="主导航">
           {!collapsed && <p className="side-label">训练</p>}
-          {navItems.map((item) => (
+          {navigationItems.map((item) => (
             <button
               key={item.view}
               className={`side-nav-item ${view === item.view ? "is-active" : ""}`}
@@ -212,7 +198,7 @@ export function Sidebar({
       </aside>
 
       <nav className="mobile-nav" aria-label="移动端主导航">
-        {navItems.map((item) => (
+        {navigationItems.map((item) => (
           <button
             key={item.view}
             type="button"

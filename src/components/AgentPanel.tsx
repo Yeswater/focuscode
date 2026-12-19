@@ -1,15 +1,20 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  type FormEvent,
   type KeyboardEvent,
 } from "react";
 import {
+  AGENT_STORE_CHANGED_EVENT,
   createAgentSession,
   deleteAgentSession,
   listAgentSessions,
+  listAgentWorkspaces,
   saveAgentSession,
+  saveAgentWorkspaces,
 } from "../agent/store";
 import { runAgentTurn } from "../agent/runtime";
 import type { AgentProblemSnapshot, AgentSurface } from "../agent/surface";
@@ -18,21 +23,39 @@ import type {
   AgentCodeProposal,
   AgentProposalStatus,
   AgentSession,
+  AgentWorkspace,
 } from "../agent/types";
+import {
+  WORKSPACE_NAME_MAX_LENGTH,
+  contextKeyForSnapshot,
+  createCustomWorkspace,
+  ensureContextWorkspace,
+  foregroundSessionForWorkspace,
+  mergeWorkspacesWithSessions,
+  sanitizeWorkspaceName,
+  scopeForSnapshot,
+  sessionTitleFromPrompt,
+  sessionsInWorkspace,
+  sortSessionsForeground,
+  sortWorkspacesForDisplay,
+  workspaceIdForScope,
+} from "../agent/workspaces";
 import {
   getAgentConfig,
   type AgentConfigView,
 } from "../lib/agent-config";
+import {
+  booleanCodec,
+  usePersistentValue,
+} from "../lib/persistent-value";
 import type { ArchivedSolutionNoteInput } from "../types";
 import { AgentMarkdown } from "./AgentMarkdown";
-import { CodexSelect } from "./CodexSelect";
 import { DrawioDiagram } from "./DrawioDiagram";
-import { Icon } from "./Icon";
+import { Icon, type IconName } from "./Icon";
 
 type AgentPanelProps = {
   surface: AgentSurface;
-  collapsed: boolean;
-  onToggleCollapsed: () => void;
+  startInNewSession?: boolean;
   onOpenModelSettings: () => void;
   onOpenSettings: () => void;
   onOpenShortcuts: () => void;
@@ -45,6 +68,25 @@ type ArchiveDraft = {
   content: string;
   diagrams: Array<{ title: string; xml: string; include: boolean }>;
 };
+
+type WorkspaceModalState =
+  | { type: "create" }
+  | { type: "rename"; workspaceId: string }
+  | { type: "delete"; workspaceId: string };
+
+const COMPOSER_MAX_HEIGHT = 168;
+const SIDEBAR_SETTING_KEY = "setting:focuscode.agent.sidebar";
+
+function normalizeAgentSessions(sessions: AgentSession[]) {
+  return sessions.map((session) => ({
+    ...session,
+    workspaceId: session.workspaceId ?? workspaceIdForScope(session.scope),
+  }));
+}
+
+function sameStoreValue(left: unknown, right: unknown) {
+  return JSON.stringify(left) === JSON.stringify(right);
+}
 
 const problemQuickPrompts = [
   "给我一点思路",
@@ -92,6 +134,60 @@ function eventTime(timestamp: number) {
   }).format(timestamp);
 }
 
+function sessionTimeLabel(timestamp: number) {
+  const date = new Date(timestamp);
+  const now = new Date();
+  if (date.toDateString() === now.toDateString()) {
+    return eventTime(timestamp);
+  }
+  return new Intl.DateTimeFormat("zh-CN", {
+    month: "numeric",
+    day: "numeric",
+  }).format(timestamp);
+}
+
+function pageIconName(pageId: string): IconName {
+  switch (pageId) {
+    case "home":
+      return "home";
+    case "hot200":
+      return "hot200";
+    case "leetcode":
+      return "leetcode";
+    case "nowcoder":
+      return "nowcoder";
+    case "practice":
+      return "practice";
+    case "mock":
+      return "mock";
+    case "patterns":
+      return "patterns";
+    case "library":
+      return "library";
+    case "agent":
+      return "spark";
+    default:
+      return "spark";
+  }
+}
+
+function contextIconName(context: AgentProblemSnapshot): IconName {
+  if (context.kind === "problem") return "code";
+  const pageId = context.topicId.startsWith("page:")
+    ? context.topicId.slice(5)
+    : context.topicId;
+  return pageIconName(pageId);
+}
+
+function workspaceIconName(workspace: AgentWorkspace): IconName {
+  if (workspace.kind === "custom") return "folder";
+  if (workspace.kind === "topic") return "code";
+  const pageId = workspace.contextKey?.startsWith("page:")
+    ? workspace.contextKey.slice(5)
+    : workspace.contextKey ?? "";
+  return pageIconName(pageId);
+}
+
 function turnDiagrams(
   events: AgentSession["events"],
   index: number,
@@ -121,21 +217,34 @@ function proposalBelongsToTopic(
 
 export function AgentPanel({
   surface,
-  collapsed,
-  onToggleCollapsed,
+  startInNewSession = false,
   onOpenModelSettings,
   onOpenSettings,
   onOpenShortcuts,
   onArchiveNote,
 }: AgentPanelProps) {
+  const currentContext = surface.getProblem();
+  const contextKey = contextKeyForSnapshot(currentContext);
+  const contextTitle = currentContext.title;
+
   const [config, setConfig] = useState<AgentConfigView | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [sessions, setSessions] = useState<AgentSession[]>([]);
+  const [workspaces, setWorkspaces] = useState<AgentWorkspace[]>([]);
+  const [hydrated, setHydrated] = useState(false);
+  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(
+    null,
+  );
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [sidebarOpen, setSidebarOpen] = usePersistentValue(
+    "learning",
+    SIDEBAR_SETTING_KEY,
+    true,
+    booleanCodec(),
+  );
   const [draft, setDraft] = useState("");
   const [streamingText, setStreamingText] = useState("");
   const [busy, setBusy] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [proposalMessages, setProposalMessages] = useState<
     Record<string, string>
@@ -145,21 +254,91 @@ export function AgentPanel({
     Record<string, boolean>
   >({});
   const [archiveNotice, setArchiveNotice] = useState<string | null>(null);
+  const [sessionQuery, setSessionQuery] = useState("");
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(
+    null,
+  );
+  const [sessionTitleDraft, setSessionTitleDraft] = useState("");
+  const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState<
+    string | null
+  >(null);
+  const [workspaceModal, setWorkspaceModal] =
+    useState<WorkspaceModalState | null>(null);
+  const [workspaceNameDraft, setWorkspaceNameDraft] = useState("");
+  const [workspaceBusy, setWorkspaceBusy] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
   const lastPromptRef = useRef("");
+  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const messagesRef = useRef<HTMLDivElement | null>(null);
+  const lastContextKeyRef = useRef<string | null>(null);
+  const activeWorkspaceIdRef = useRef<string | null>(activeWorkspaceId);
+  activeWorkspaceIdRef.current = activeWorkspaceId;
 
+  function activateWorkspace(workspaceId: string | null) {
+    activeWorkspaceIdRef.current = workspaceId;
+    setActiveWorkspaceId(workspaceId);
+  }
+
+  const activeWorkspace = useMemo(
+    () =>
+      workspaces.find((workspace) => workspace.id === activeWorkspaceId) ??
+      null,
+    [activeWorkspaceId, workspaces],
+  );
   const activeSession = useMemo(
-    () => sessions.find((item) => item.id === activeSessionId) ?? null,
+    () =>
+      activeSessionId
+        ? sessions.find((session) => session.id === activeSessionId) ?? null
+        : null,
     [activeSessionId, sessions],
   );
+  const workspaceSessions = useMemo(
+    () =>
+      activeWorkspace
+        ? sortSessionsForeground(
+            sessionsInWorkspace(sessions, activeWorkspace.id),
+          )
+        : [],
+    [activeWorkspace, sessions],
+  );
+  const filteredSessions = useMemo(() => {
+    const query = sessionQuery.trim().toLowerCase();
+    if (!query) return workspaceSessions;
+    return workspaceSessions.filter((session) =>
+      session.title.toLowerCase().includes(query),
+    );
+  }, [sessionQuery, workspaceSessions]);
+  const sortedWorkspaces = useMemo(
+    () => sortWorkspacesForDisplay(workspaces, contextKey),
+    [contextKey, workspaces],
+  );
+
   useEffect(() => {
     let cancelled = false;
-    void Promise.all([getAgentConfig(), listAgentSessions()])
-      .then(([nextConfig, nextSessions]) => {
+    void Promise.all([
+      getAgentConfig(),
+      listAgentSessions(),
+      listAgentWorkspaces(),
+    ])
+      .then(([nextConfig, nextSessions, storedWorkspaces]) => {
         if (cancelled) return;
+        const normalized = normalizeAgentSessions(nextSessions);
+        const merged = mergeWorkspacesWithSessions(
+          storedWorkspaces,
+          normalized,
+        );
         setConfig(nextConfig);
-        setSessions(nextSessions);
-        setActiveSessionId((current) => current ?? nextSessions[0]?.id ?? null);
+        setSessions(normalized);
+        if (startInNewSession) {
+          const ensured = ensureContextWorkspace(merged, currentContext);
+          setWorkspaces(ensured.workspaces);
+          lastContextKeyRef.current = contextKey;
+          activateWorkspace(ensured.workspace.id);
+          setActiveSessionId(null);
+        } else {
+          setWorkspaces(merged);
+        }
+        setHydrated(true);
       })
       .catch((error) => {
         if (cancelled) return;
@@ -170,6 +349,42 @@ export function AgentPanel({
       controllerRef.current?.abort();
     };
   }, []);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    let cancelled = false;
+    function refreshAgentStore() {
+      void Promise.all([listAgentSessions(), listAgentWorkspaces()])
+        .then(([nextSessions, storedWorkspaces]) => {
+          if (cancelled) return;
+          const normalized = normalizeAgentSessions(nextSessions);
+          const merged = mergeWorkspacesWithSessions(
+            storedWorkspaces,
+            normalized,
+          );
+          setSessions((current) =>
+            sameStoreValue(current, normalized) ? current : normalized,
+          );
+          setWorkspaces((current) =>
+            sameStoreValue(current, merged) ? current : merged,
+          );
+        })
+        .catch((error) => {
+          if (cancelled) return;
+          setActionError(
+            error instanceof Error ? error.message : String(error),
+          );
+        });
+    }
+    window.addEventListener(AGENT_STORE_CHANGED_EVENT, refreshAgentStore);
+    return () => {
+      cancelled = true;
+      window.removeEventListener(
+        AGENT_STORE_CHANGED_EVENT,
+        refreshAgentStore,
+      );
+    };
+  }, [hydrated]);
 
   useEffect(() => {
     let cancelled = false;
@@ -198,72 +413,379 @@ export function AgentPanel({
   }, []);
 
   useEffect(() => {
+    if (!hydrated) return;
+    void saveAgentWorkspaces(workspaces).catch((error) => {
+      setActionError(error instanceof Error ? error.message : String(error));
+    });
+  }, [hydrated, workspaces]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const sameContext = lastContextKeyRef.current === contextKey;
+    if (sameContext) {
+      const ensured = ensureContextWorkspace(workspaces, currentContext);
+      if (ensured.workspaces !== workspaces) {
+        setWorkspaces(ensured.workspaces);
+      }
+      return;
+    }
+    lastContextKeyRef.current = contextKey;
+    const ensured = ensureContextWorkspace(workspaces, currentContext);
+    setWorkspaces(ensured.workspaces);
+    activateWorkspace(ensured.workspace.id);
+    const related = sessionsInWorkspace(sessions, ensured.workspace.id);
+    const preferred = foregroundSessionForWorkspace(related, ensured.workspace);
+    setActiveSessionId(preferred?.id ?? null);
+    setConfirmDeleteSessionId(null);
+    setRenamingSessionId(null);
+    setSessionQuery("");
+    setDraft("");
+    setArchiveDraft(null);
+    // Context changes should bring the related workspace and session forward.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hydrated, contextKey, contextTitle]);
+
+  useEffect(() => {
     if (!archiveNotice) return;
     const timer = window.setTimeout(() => setArchiveNotice(null), 3200);
     return () => window.clearTimeout(timer);
   }, [archiveNotice]);
 
-  function updateSession(saved: AgentSession) {
-    setSessions((current) => replaceSession(current, saved));
-    setActiveSessionId(saved.id);
+  useEffect(() => {
+    if (!confirmDeleteSessionId) return;
+    const timer = window.setTimeout(
+      () => setConfirmDeleteSessionId(null),
+      4000,
+    );
+    return () => window.clearTimeout(timer);
+  }, [confirmDeleteSessionId]);
+
+  useEffect(() => {
+    const element = messagesRef.current;
+    if (!element) return;
+    element.scrollTop = element.scrollHeight;
+  }, [
+    activeSessionId,
+    activeWorkspaceId,
+    activeSession?.events.length,
+    busy,
+    streamingText,
+  ]);
+
+  useLayoutEffect(() => {
+    const textarea = composerRef.current;
+    if (!textarea) return;
+    const resize = () => {
+      textarea.style.height = "auto";
+      const styles = window.getComputedStyle(textarea);
+      const border =
+        (parseFloat(styles.borderTopWidth) || 0) +
+        (parseFloat(styles.borderBottomWidth) || 0);
+      const contentHeight = textarea.scrollHeight + border;
+      textarea.style.height = `${Math.min(contentHeight, COMPOSER_MAX_HEIGHT)}px`;
+      textarea.style.overflowY =
+        contentHeight > COMPOSER_MAX_HEIGHT ? "auto" : "hidden";
+    };
+    resize();
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, [draft, config?.configured]);
+
+  function applySavedSession(
+    saved: AgentSession,
+    activate = true,
+    forceActivate = false,
+  ) {
+    const workspaceId = saved.workspaceId ?? workspaceIdForScope(saved.scope);
+    const normalized: AgentSession = { ...saved, workspaceId };
+    setSessions((current) => replaceSession(current, normalized));
+    if (
+      activate &&
+      (forceActivate || activeWorkspaceIdRef.current === workspaceId)
+    ) {
+      setActiveSessionId(normalized.id);
+    }
+    setWorkspaces((current) => {
+      if (!current.some((workspace) => workspace.id === workspaceId)) {
+        return mergeWorkspacesWithSessions(current, [normalized]);
+      }
+      return current.map((workspace) =>
+        workspace.id === workspaceId
+          ? {
+              ...workspace,
+              lastSessionId: activate
+                ? normalized.id
+                : workspace.lastSessionId,
+              updatedAt: Math.max(workspace.updatedAt, normalized.updatedAt),
+            }
+          : workspace,
+      );
+    });
+  }
+
+  function updateSession(saved: AgentSession, forceActivate = false) {
+    applySavedSession(saved, true, forceActivate);
+  }
+
+  function selectWorkspace(workspaceId: string) {
+    if (busy || workspaceId === activeWorkspaceId) return;
+    const target = workspaces.find((workspace) => workspace.id === workspaceId);
+    if (!target) return;
+    activateWorkspace(workspaceId);
+    const related = sessionsInWorkspace(sessions, workspaceId);
+    const preferred = foregroundSessionForWorkspace(related, target);
+    setActiveSessionId(preferred?.id ?? null);
+    setDraft("");
+    setActionError(null);
+    setArchiveDraft(null);
+    setConfirmDeleteSessionId(null);
+    setRenamingSessionId(null);
+    setSessionQuery("");
+  }
+
+  function selectSession(sessionId: string) {
+    if (busy || sessionId === activeSessionId) return;
+    setActiveSessionId(sessionId);
+    setDraft("");
+    setActionError(null);
+    setArchiveDraft(null);
+    setConfirmDeleteSessionId(null);
+    setRenamingSessionId(null);
+    if (activeWorkspace) {
+      setWorkspaces((current) =>
+        current.map((workspace) =>
+          workspace.id === activeWorkspace.id
+            ? { ...workspace, lastSessionId: sessionId }
+            : workspace,
+        ),
+      );
+    }
   }
 
   function startNewSession() {
     if (busy) return;
+    let target = activeWorkspace;
+    if (!target) {
+      const ensured = ensureContextWorkspace(workspaces, currentContext);
+      setWorkspaces(ensured.workspaces);
+      target = ensured.workspace;
+      activateWorkspace(target.id);
+    }
     setActiveSessionId(null);
     setDraft("");
     setActionError(null);
-    setConfirmDelete(false);
+    setArchiveDraft(null);
+    setConfirmDeleteSessionId(null);
+    setRenamingSessionId(null);
+    setSessionQuery("");
   }
 
-  async function removeCurrentSession() {
-    if (!activeSession || busy) return;
-    if (!confirmDelete) {
-      setConfirmDelete(true);
+  async function removeSession(session: AgentSession) {
+    if (busy) return;
+    if (confirmDeleteSessionId !== session.id) {
+      setConfirmDeleteSessionId(session.id);
+      setRenamingSessionId(null);
       return;
     }
     try {
-      await deleteAgentSession(activeSession.id);
-      setSessions((current) =>
-        current.filter((item) => item.id !== activeSession.id),
+      await deleteAgentSession(session.id);
+      const workspaceId = session.workspaceId ?? workspaceIdForScope(session.scope);
+      const remaining = sessions.filter((item) => item.id !== session.id);
+      const remainingInWorkspace = sortSessionsForeground(
+        sessionsInWorkspace(remaining, workspaceId),
       );
-      setActiveSessionId(null);
-      setConfirmDelete(false);
+      const fallbackId = remainingInWorkspace[0]?.id ?? null;
+      setSessions(remaining);
+      setConfirmDeleteSessionId(null);
+      if (activeSessionId === session.id) {
+        setActiveSessionId(fallbackId);
+        setDraft("");
+        setArchiveDraft(null);
+      }
+      setWorkspaces((current) =>
+        current.map((workspace) =>
+          workspace.id === workspaceId &&
+          workspace.lastSessionId === session.id
+            ? { ...workspace, lastSessionId: fallbackId }
+            : workspace,
+        ),
+      );
       setActionError(null);
     } catch (error) {
       setActionError(error instanceof Error ? error.message : String(error));
     }
   }
 
+  async function toggleSessionPin(session: AgentSession) {
+    if (busy) return;
+    try {
+      const saved = await saveAgentSession({
+        ...session,
+        pinned: !session.pinned,
+      });
+      applySavedSession(saved, false);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function startRenameSession(session: AgentSession) {
+    if (busy) return;
+    setRenamingSessionId(session.id);
+    setSessionTitleDraft(session.title);
+    setConfirmDeleteSessionId(null);
+  }
+
+  async function commitRenameSession(session: AgentSession) {
+    if (renamingSessionId !== session.id) return;
+    setRenamingSessionId(null);
+    const title = sessionTitleDraft.replace(/\s+/g, " ").trim().slice(0, 60);
+    if (!title || title === session.title) return;
+    try {
+      const saved = await saveAgentSession({ ...session, title });
+      applySavedSession(saved, false);
+      setActionError(null);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function openCreateWorkspace() {
+    if (busy) return;
+    setWorkspaceNameDraft("");
+    setWorkspaceModal({ type: "create" });
+  }
+
+  function openRenameWorkspace(workspace: AgentWorkspace) {
+    if (busy) return;
+    setWorkspaceNameDraft(workspace.name);
+    setWorkspaceModal({ type: "rename", workspaceId: workspace.id });
+  }
+
+  function openDeleteWorkspace(workspace: AgentWorkspace) {
+    if (busy) return;
+    setWorkspaceModal({ type: "delete", workspaceId: workspace.id });
+  }
+
+  function closeWorkspaceModal() {
+    if (workspaceBusy) return;
+    setWorkspaceModal(null);
+    setWorkspaceNameDraft("");
+  }
+
+  async function deleteWorkspace(target: AgentWorkspace) {
+    setWorkspaceBusy(true);
+    try {
+      const targets = sessionsInWorkspace(sessions, target.id);
+      await Promise.all(
+        targets.map((session) => deleteAgentSession(session.id)),
+      );
+      const deletedIds = new Set(targets.map((session) => session.id));
+      const remainingSessions = sessions.filter(
+        (session) => !deletedIds.has(session.id),
+      );
+      const remainingWorkspaces = workspaces.filter(
+        (workspace) => workspace.id !== target.id,
+      );
+      setSessions(remainingSessions);
+      setWorkspaces(remainingWorkspaces);
+      if (activeWorkspaceId === target.id) {
+        const nextWorkspace =
+          remainingWorkspaces.find(
+            (workspace) => workspace.contextKey === contextKey,
+          ) ??
+          sortWorkspacesForDisplay(remainingWorkspaces, contextKey)[0] ??
+          null;
+        activateWorkspace(nextWorkspace?.id ?? null);
+        const nextSession = nextWorkspace
+          ? foregroundSessionForWorkspace(
+              sessionsInWorkspace(remainingSessions, nextWorkspace.id),
+              nextWorkspace,
+            )
+          : null;
+        setActiveSessionId(nextSession?.id ?? null);
+        setDraft("");
+        setArchiveDraft(null);
+      } else if (activeSessionId && deletedIds.has(activeSessionId)) {
+        setActiveSessionId(null);
+      }
+      setSessionQuery("");
+      setConfirmDeleteSessionId(null);
+      setRenamingSessionId(null);
+      setActionError(null);
+      setWorkspaceBusy(false);
+      setWorkspaceModal(null);
+    } catch (error) {
+      setWorkspaceBusy(false);
+      setWorkspaceModal(null);
+      setActionError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function submitWorkspaceModal(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!workspaceModal) return;
+    if (workspaceModal.type === "delete") {
+      const target = workspaces.find(
+        (workspace) => workspace.id === workspaceModal.workspaceId,
+      );
+      if (target) void deleteWorkspace(target);
+      return;
+    }
+    const name = sanitizeWorkspaceName(workspaceNameDraft);
+    if (!name) return;
+    if (workspaceModal.type === "create") {
+      const created = createCustomWorkspace(name);
+      setWorkspaces((current) => [...current, created]);
+      activateWorkspace(created.id);
+      setActiveSessionId(null);
+      setDraft("");
+      setActionError(null);
+      setSessionQuery("");
+      setArchiveDraft(null);
+      setWorkspaceModal(null);
+      setWorkspaceNameDraft("");
+      return;
+    }
+    const targetId = workspaceModal.workspaceId;
+    setWorkspaces((current) =>
+      current.map((workspace) =>
+        workspace.id === targetId
+          ? { ...workspace, name, updatedAt: Date.now() }
+          : workspace,
+      ),
+    );
+    setWorkspaceModal(null);
+    setWorkspaceNameDraft("");
+  }
+
   async function submitPrompt(raw: string) {
     const text = raw.trim();
     if (!text || busy) return;
     if (!config?.configured) {
-      setActionError("请先在设置中配置教练模型。");
+      setActionError("请先在设置中配置 Agent 模型。");
       return;
     }
     const context = surface.getProblem();
+    let workspace = activeWorkspace;
+    if (!workspace) {
+      const ensured = ensureContextWorkspace(workspaces, context);
+      setWorkspaces(ensured.workspaces);
+      workspace = ensured.workspace;
+      activateWorkspace(workspace.id);
+    }
     const base =
-      (activeSession
-        ? { ...activeSession, model: config.model }
-        : null) ??
-      createAgentSession({
-        scope:
-          context.kind === "problem"
-            ? {
-                kind: "topic",
-                topicId: context.topicId,
-                topicTitle: context.title,
-              }
-            : {
-                kind: "page",
-                pageId: context.topicId,
-                pageTitle: context.title,
-              },
-        model: config.model,
-      });
+      (activeSession ? { ...activeSession, model: config.model } : null) ??
+      {
+        ...createAgentSession({
+          scope: scopeForSnapshot(context),
+          model: config.model,
+          workspaceId: workspace.id,
+        }),
+        title: sessionTitleFromPrompt(text, workspace.name),
+      };
     if (!activeSession) {
-      updateSession(base);
+      updateSession(base, true);
     }
     lastPromptRef.current = text;
     setDraft("");
@@ -355,36 +877,40 @@ export function AgentPanel({
     );
   }
 
+  const archiveTopic =
+    activeSession?.scope.kind === "topic"
+      ? {
+          topicId: activeSession.scope.topicId,
+          title: activeSession.scope.topicTitle,
+        }
+      : currentContext.kind === "problem"
+        ? { topicId: currentContext.topicId, title: currentContext.title }
+        : null;
+
   function openArchiveDialog(
     messageId: string,
     content: string,
     index: number,
   ) {
-    if (!onArchiveNote || currentContext.kind !== "problem") return;
+    if (!onArchiveNote || !archiveTopic) return;
     const diagrams = activeSession
       ? turnDiagrams(activeSession.events, index)
       : [];
     setArchiveDraft({
       messageId,
-      title: `${currentContext.title} · 解法笔记`,
+      title: `${archiveTopic.title} · 解法笔记`,
       content,
       diagrams: diagrams.map((diagram) => ({ ...diagram, include: true })),
     });
   }
 
   function confirmArchive() {
-    if (
-      !archiveDraft ||
-      !onArchiveNote ||
-      currentContext.kind !== "problem"
-    ) {
-      return;
-    }
+    if (!archiveDraft || !onArchiveNote || !archiveTopic) return;
     const content = archiveDraft.content.trim();
     if (!content) return;
-    const topicTitle = currentContext.title;
+    const topicTitle = archiveTopic.title;
     onArchiveNote({
-      topicId: currentContext.topicId,
+      topicId: archiveTopic.topicId,
       title: archiveDraft.title.trim() || `${topicTitle} · 解法笔记`,
       content,
       diagrams: archiveDraft.diagrams
@@ -408,7 +934,6 @@ export function AgentPanel({
   }
 
   const ready = config?.configured === true;
-  const currentContext = surface.getProblem();
   function canActOnProposal(proposal: AgentCodeProposal) {
     return proposalBelongsToTopic(proposal, currentContext, activeSession);
   }
@@ -417,528 +942,1031 @@ export function AgentPanel({
       ? problemQuickPrompts
       : pageQuickPrompts;
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
-  const toggleShortcut = isMac ? "⌃⌘B" : "Ctrl+Alt+B";
+  const isContextMismatch = Boolean(
+    activeWorkspace?.contextKey && activeWorkspace.contextKey !== contextKey,
+  );
+  const modalWorkspace =
+    workspaceModal && workspaceModal.type !== "create"
+      ? workspaces.find(
+          (workspace) => workspace.id === workspaceModal.workspaceId,
+        ) ?? null
+      : null;
+  const modalSessionCount = modalWorkspace
+    ? sessionsInWorkspace(sessions, modalWorkspace.id).length
+    : 0;
 
   return (
-    <div
-      className={`agent-toolwindow ${
-        collapsed ? "is-collapsed" : "is-expanded"
-      }`}
-    >
-      {!collapsed && (
-      <aside
-        className="agent-drawer agent-sidebar"
-        aria-label="AI 算法教练"
-      >
-        {sessions.length > 0 && (
-          <div className="agent-toolbar">
-            <div className="agent-session-controls">
-              <CodexSelect
-                compact
-                className="agent-session-select"
-                value={activeSessionId ?? ""}
-                disabled={busy}
-                options={[
-                  { value: "", label: "新对话" },
-                  ...sessions.map((session) => ({
-                    value: session.id,
-                    label: `${eventTime(session.updatedAt)} · ${session.title}`,
-                  })),
-                ]}
-                onChange={(next) => {
-                  setActiveSessionId(next || null);
-                  setConfirmDelete(false);
-                }}
-                ariaLabel="切换会话"
-              />
-              {activeSession && (
-                <button
-                  type="button"
-                  className={`agent-delete-button ${
-                    confirmDelete ? "is-confirming" : ""
-                  }`}
-                  disabled={busy}
-                  onClick={() => void removeCurrentSession()}
-                  aria-label={confirmDelete ? "确认删除会话" : "删除当前会话"}
-                  title={confirmDelete ? "再次点击确认删除" : "删除当前会话"}
-                >
-                  {confirmDelete ? (
-                    <span>确认</span>
-                  ) : (
-                    <Icon name="trash" size={14} />
-                  )}
-                </button>
-              )}
-            </div>
-            <button
-              type="button"
-              className="agent-icon-button"
-              onClick={startNewSession}
-              disabled={busy}
-              title="新对话"
-              aria-label="新对话"
-            >
-              +
-            </button>
-          </div>
-        )}
-
-        <div className="agent-messages" aria-live="polite">
-          {loadError && <div className="agent-notice is-error">{loadError}</div>}
-          {!loadError && config && !ready && (
-            <section className="agent-setup-card">
-              <Icon name="spark" size={20} />
-              <strong>先连接一个模型</strong>
-              <p>填写 DeepSeek API Key 即可开始，凭据只保存在本机。</p>
+    <main className="page agent-page" aria-label="Agent">
+      <div className="agent-layout">
+        {sidebarOpen && (
+          <aside className="agent-sidebar-panel" aria-label="工作区与会话">
+            <header className="agent-sidebar-head">
+              <div className="agent-sidebar-brand">
+                <span className="agent-sidebar-mark">
+                  <Icon name="spark" size={15} />
+                </span>
+                <div>
+                  <strong>Agent</strong>
+                  <small>FocusCode 助手</small>
+                </div>
+              </div>
               <button
                 type="button"
-                className="button primary-button"
-                onClick={onOpenModelSettings}
+                className="agent-head-button"
+                onClick={() => setSidebarOpen(false)}
+                aria-label="收起侧栏"
+                title="收起工作区与会话"
               >
-                打开模型设置
+                <Icon name="panel" size={16} />
               </button>
-            </section>
-          )}
-          {(!activeSession || activeSession.events.length === 0) && ready && (
-            <section className="agent-empty">
-              <div className="agent-empty-mark">
-                <Icon name="spark" size={20} />
-              </div>
-              <strong>从当前页面开始</strong>
-              <p>
-                {currentContext.kind === "problem"
-                  ? "围绕当前题目给思路、查错或审阅代码。"
-                  : "结合当前页面与学习记录回答问题。"}
-              </p>
-              <div className="agent-quick-prompts">
-                {quickPrompts.map((prompt) => (
-                  <button
-                    key={prompt}
-                    type="button"
-                    onClick={() => void submitPrompt(prompt)}
-                  >
-                    {prompt}
-                  </button>
-                ))}
-              </div>
-            </section>
-          )}
-          {activeSession?.events.map((event, eventIndex) => {
-            if (event.type === "user") {
-              return (
-                <div className="agent-message is-user" key={event.id}>
-                  <div>{event.content}</div>
-                  <small>{eventTime(event.at)}</small>
-                </div>
-              );
-            }
-            if (event.type === "assistant") {
-              if (!event.content) return null;
-              const canArchive =
-                Boolean(onArchiveNote) && currentContext.kind === "problem";
-              const archived = Boolean(archivedMessageIds[event.id]);
-              return (
-                <div
-                  className="agent-message is-assistant is-markdown"
-                  key={event.id}
+            </header>
+
+            <section
+              className="agent-side-section agent-workspace-section"
+              aria-label="工作区"
+            >
+              <div className="agent-side-section-head">
+                <span>工作区</span>
+                <button
+                  type="button"
+                  className="agent-side-add"
+                  onClick={openCreateWorkspace}
+                  disabled={busy}
+                  aria-label="新建工作区"
+                  title="新建工作区"
                 >
-                  <AgentMarkdown content={event.content} />
-                  <div className="agent-message-meta">
-                    <small>{eventTime(event.at)}</small>
-                    {canArchive && (
+                  <Icon name="plus" size={14} />
+                </button>
+              </div>
+              <div className="agent-workspace-list" role="list">
+                {sortedWorkspaces.map((workspace) => {
+                  const active = workspace.id === activeWorkspaceId;
+                  const isCurrent = workspace.contextKey === contextKey;
+                  const count = sessionsInWorkspace(
+                    sessions,
+                    workspace.id,
+                  ).length;
+                  return (
+                    <div
+                      key={workspace.id}
+                      role="listitem"
+                      className={`agent-workspace-item ${
+                        active ? "is-active" : ""
+                      }`}
+                    >
                       <button
                         type="button"
-                        className={`agent-archive-button ${
-                          archived ? "is-archived" : ""
-                        }`}
-                        disabled={archived}
-                        onClick={() =>
-                          openArchiveDialog(event.id, event.content, eventIndex)
-                        }
-                        title={
-                          archived
-                            ? "已归档到当前题目的解法笔记"
-                            : "把这条回答归档为当前题目的解法笔记"
-                        }
+                        className="agent-workspace-main"
+                        disabled={busy}
+                        onClick={() => selectWorkspace(workspace.id)}
+                        title={workspace.name}
                       >
-                        <Icon
-                          name={archived ? "check" : "note"}
-                          size={12}
-                        />
-                        {archived ? "已归档" : "归档到题目"}
+                        <span className="agent-workspace-icon">
+                          <Icon
+                            name={workspaceIconName(workspace)}
+                            size={15}
+                          />
+                        </span>
+                        <span className="agent-workspace-copy">
+                          <strong>{workspace.name}</strong>
+                          <small>
+                            {isCurrent
+                              ? "当前页面"
+                              : workspace.kind === "custom"
+                                ? "自定义工作区"
+                                : workspace.contextTitle ?? "上下文工作区"}
+                            {" · "}
+                            {count} 个会话
+                          </small>
+                        </span>
                       </button>
-                    )}
-                  </div>
-                </div>
-              );
-            }
-            if (event.type === "diagram") {
-              return (
-                <DrawioDiagram
-                  key={event.id}
-                  title={event.title}
-                  xml={event.xml}
-                />
-              );
-            }
-            if (event.type === "tool") {
-              if (event.name === "ask_user") return null;
-              if (event.name === "draw_diagram" && !event.isError) return null;
-              return (
-                <details
-                  className={`agent-tool-card ${event.isError ? "is-error" : ""}`}
-                  key={event.id}
-                >
-                  <summary>
-                    <span>{event.isError ? "工具失败" : "使用工具"}</span>
-                    <code>{event.name}</code>
-                  </summary>
-                  <pre>{event.content}</pre>
-                </details>
-              );
-            }
-            if (event.type === "question") {
-              return (
-                <section className="agent-question-card" key={event.id}>
-                  <span>需要你确认</span>
-                  <strong>{event.question}</strong>
-                  {event.options && event.options.length > 0 && (
-                    <div>
-                      {event.options.map((option) => (
+                      <div className="agent-workspace-actions">
                         <button
-                          key={option}
                           type="button"
+                          className="agent-mini-button"
                           disabled={busy}
-                          onClick={() => void submitPrompt(option)}
+                          onClick={() => openRenameWorkspace(workspace)}
+                          aria-label={`重命名工作区 ${workspace.name}`}
+                          title="重命名工作区"
                         >
-                          {option}
+                          <Icon name="edit" size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="agent-mini-button is-danger"
+                          disabled={busy}
+                          onClick={() => openDeleteWorkspace(workspace)}
+                          aria-label={`删除工作区 ${workspace.name}`}
+                          title="删除工作区"
+                        >
+                          <Icon name="trash" size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {sortedWorkspaces.length === 0 && (
+                  <p className="agent-side-empty">还没有工作区</p>
+                )}
+              </div>
+            </section>
+
+            <section
+              className="agent-side-section agent-session-section"
+              aria-label="会话"
+            >
+              <div className="agent-side-section-head">
+                <span>
+                  会话{activeWorkspace ? ` · ${workspaceSessions.length}` : ""}
+                </span>
+                <button
+                  type="button"
+                  className="agent-side-add"
+                  disabled={busy}
+                  onClick={startNewSession}
+                  aria-label="新建会话"
+                  title="新建会话"
+                >
+                  <Icon name="plus" size={14} />
+                </button>
+              </div>
+              <div className="agent-session-search">
+                <Icon name="search" size={13} />
+                <input
+                  type="text"
+                  value={sessionQuery}
+                  onChange={(event) => setSessionQuery(event.target.value)}
+                  placeholder="搜索会话"
+                  aria-label="搜索当前工作区会话"
+                />
+                {sessionQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSessionQuery("")}
+                    aria-label="清空会话搜索"
+                  >
+                    <Icon name="close" size={12} />
+                  </button>
+                )}
+              </div>
+              <div className="agent-session-list" role="list">
+                {activeWorkspace && activeSessionId === null && (
+                  <div
+                    role="listitem"
+                    className="agent-session-item is-active is-draft"
+                  >
+                    <span className="agent-session-main">
+                      <span className="agent-session-copy">
+                        <strong>新会话</strong>
+                        <small>输入第一条消息后保存</small>
+                      </span>
+                    </span>
+                  </div>
+                )}
+                {activeWorkspace &&
+                  filteredSessions.map((session) => {
+                    const active = session.id === activeSessionId;
+                    if (renamingSessionId === session.id) {
+                      return (
+                        <div
+                          key={session.id}
+                          role="listitem"
+                          className="agent-session-item is-active is-renaming"
+                        >
+                          <input
+                            className="agent-session-rename-input"
+                            value={sessionTitleDraft}
+                            maxLength={60}
+                            onChange={(event) =>
+                              setSessionTitleDraft(event.target.value)
+                            }
+                            onBlur={() => void commitRenameSession(session)}
+                            onKeyDown={(event) => {
+                              if (event.key === "Escape") {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                setRenamingSessionId(null);
+                              } else if (event.key === "Enter") {
+                                event.preventDefault();
+                                event.currentTarget.blur();
+                              }
+                            }}
+                            autoFocus
+                            aria-label="会话标题"
+                          />
+                        </div>
+                      );
+                    }
+                    const confirming = confirmDeleteSessionId === session.id;
+                    const turns = session.events.filter(
+                      (event) => event.type === "user",
+                    ).length;
+                    return (
+                      <div
+                        key={session.id}
+                        role="listitem"
+                        className={`agent-session-item ${
+                          active ? "is-active" : ""
+                        } ${confirming ? "is-confirming" : ""}`}
+                      >
+                        <button
+                          type="button"
+                          className="agent-session-main"
+                          disabled={busy}
+                          onClick={() => selectSession(session.id)}
+                          title={session.title}
+                        >
+                          <span className="agent-session-copy">
+                            <strong>{session.title}</strong>
+                            <small>
+                              {turns > 0 ? `${turns} 轮 · ` : ""}
+                              {sessionTimeLabel(session.updatedAt)}
+                            </small>
+                          </span>
+                        </button>
+                        <div className="agent-session-actions">
+                          <button
+                            type="button"
+                            className={`agent-mini-button ${
+                              session.pinned ? "is-pinned" : ""
+                            }`}
+                            disabled={busy}
+                            onClick={() => void toggleSessionPin(session)}
+                            aria-label={
+                              session.pinned
+                                ? `取消置顶 ${session.title}`
+                                : `置顶 ${session.title}`
+                            }
+                            title={session.pinned ? "取消置顶" : "置顶会话"}
+                            aria-pressed={Boolean(session.pinned)}
+                          >
+                            <Icon name="pin" size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="agent-mini-button"
+                            disabled={busy}
+                            onClick={() => startRenameSession(session)}
+                            aria-label={`重命名会话 ${session.title}`}
+                            title="重命名会话"
+                          >
+                            <Icon name="edit" size={13} />
+                          </button>
+                          {confirming ? (
+                            <button
+                              type="button"
+                              className="agent-mini-button is-danger is-confirm"
+                              disabled={busy}
+                              onClick={() => void removeSession(session)}
+                              aria-label={`确认删除会话 ${session.title}`}
+                              title="再次点击确认删除"
+                            >
+                              确认
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="agent-mini-button is-danger"
+                              disabled={busy}
+                              onClick={() => void removeSession(session)}
+                              aria-label={`删除会话 ${session.title}`}
+                              title="删除会话"
+                            >
+                              <Icon name="trash" size={13} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                {activeWorkspace &&
+                  filteredSessions.length === 0 &&
+                  sessionQuery.trim() && (
+                    <p className="agent-side-empty">没有匹配的会话</p>
+                  )}
+                {activeWorkspace &&
+                  workspaceSessions.length === 0 &&
+                  activeSessionId === null && (
+                    <p className="agent-side-empty">
+                      输入第一条消息即可创建会话
+                    </p>
+                  )}
+                {!activeWorkspace && (
+                  <p className="agent-side-empty">选择或新建一个工作区</p>
+                )}
+              </div>
+            </section>
+          </aside>
+        )}
+
+        <section className="agent-chat">
+          <header className="agent-chat-head">
+            <button
+              type="button"
+              className="agent-head-button"
+              onClick={() => setSidebarOpen((current) => !current)}
+              aria-label={sidebarOpen ? "收起侧栏" : "展开侧栏"}
+              title={sidebarOpen ? "收起工作区与会话" : "展开工作区与会话"}
+            >
+              <Icon name="panel" size={16} />
+            </button>
+            <div className="agent-chat-title">
+              {activeWorkspace && (
+                <>
+                  <span
+                    className="agent-chat-workspace"
+                    title={activeWorkspace.name}
+                  >
+                    {activeWorkspace.name}
+                  </span>
+                  <Icon
+                    name="chevron"
+                    size={12}
+                    className="agent-chat-sep"
+                  />
+                </>
+              )}
+              <strong title={activeSession?.title ?? "新会话"}>
+                {activeSession?.title ?? "新会话"}
+              </strong>
+              <span
+                className={`agent-context-chip is-${currentContext.kind}`}
+                title={`当前上下文：${currentContext.title}`}
+              >
+                <Icon name={contextIconName(currentContext)} size={12} />
+                <span>{currentContext.title}</span>
+              </span>
+            </div>
+            <div className="agent-chat-actions">
+              <button
+                type="button"
+                className="agent-head-button"
+                onClick={startNewSession}
+                disabled={busy}
+                aria-label="新建会话"
+                title="新建会话"
+              >
+                <Icon name="plus" size={16} />
+              </button>
+              <button
+                type="button"
+                className="agent-head-button"
+                onClick={onOpenShortcuts}
+                aria-label="快捷键"
+                title={`快捷键 (${isMac ? "⌘/" : "Ctrl+/"})`}
+              >
+                <Icon name="keyboard" size={16} />
+              </button>
+              <button
+                type="button"
+                className="agent-head-button"
+                onClick={onOpenSettings}
+                aria-label="打开设置"
+                title={`设置 (${isMac ? "⌘," : "Ctrl+,"})`}
+              >
+                <Icon name="settings" size={16} />
+              </button>
+            </div>
+          </header>
+
+          <div className="agent-thread">
+            {isContextMismatch && (
+              <div className="agent-context-mismatch" role="status">
+                <Icon name="spark" size={12} />
+                正在查看「{activeWorkspace?.name}」工作区；新提问会继续使用当前页面「
+                {currentContext.title}」的上下文。
+              </div>
+            )}
+            <div className="agent-messages" ref={messagesRef} aria-live="polite">
+              {loadError && (
+                <div className="agent-notice is-error">{loadError}</div>
+              )}
+              {!loadError && config && !ready && (
+                <section className="agent-setup-card">
+                  <Icon name="spark" size={20} />
+                  <strong>先连接一个模型</strong>
+                  <p>填写 DeepSeek API Key 即可开始，凭据只保存在本机。</p>
+                  <button
+                    type="button"
+                    className="button primary-button"
+                    onClick={onOpenModelSettings}
+                  >
+                    打开模型设置
+                  </button>
+                </section>
+              )}
+              {(!activeSession ||
+                activeSession.events.length === 0) &&
+                ready && (
+                  <section className="agent-empty">
+                    <div className="agent-empty-mark">
+                      <Icon name="spark" size={20} />
+                    </div>
+                    <strong>
+                      {currentContext.kind === "problem"
+                        ? `围绕「${currentContext.title}」开始`
+                        : `从「${currentContext.title}」开始`}
+                    </strong>
+                    <p>
+                      {currentContext.kind === "problem"
+                        ? "让 Agent 帮你理清思路、检查代码或生成图文题解。"
+                        : "结合学习目标、训练记录与页面上下文直接提问。"}
+                    </p>
+                    <div className="agent-quick-prompts">
+                      {quickPrompts.map((prompt) => (
+                        <button
+                          key={prompt}
+                          type="button"
+                          onClick={() => void submitPrompt(prompt)}
+                        >
+                          {prompt}
                         </button>
                       ))}
                     </div>
-                  )}
-                </section>
-              );
-            }
-            if (event.type === "turn") {
-              if (event.status === "failed") {
+                  </section>
+                )}
+              {activeSession?.events.map((event, eventIndex) => {
+                if (event.type === "user") {
+                  return (
+                    <div className="agent-message is-user" key={event.id}>
+                      <div>{event.content}</div>
+                      <small>{eventTime(event.at)}</small>
+                    </div>
+                  );
+                }
+                if (event.type === "assistant") {
+                  if (!event.content) return null;
+                  const canArchive =
+                    Boolean(onArchiveNote) && Boolean(archiveTopic);
+                  const archived = Boolean(archivedMessageIds[event.id]);
+                  return (
+                    <div
+                      className="agent-message is-assistant is-markdown"
+                      key={event.id}
+                    >
+                      <AgentMarkdown content={event.content} />
+                      <div className="agent-message-meta">
+                        <small>{eventTime(event.at)}</small>
+                        {canArchive && (
+                          <button
+                            type="button"
+                            className={`agent-archive-button ${
+                              archived ? "is-archived" : ""
+                            }`}
+                            disabled={archived}
+                            onClick={() =>
+                              openArchiveDialog(
+                                event.id,
+                                event.content,
+                                eventIndex,
+                              )
+                            }
+                            title={
+                              archived
+                                ? "已归档到题目的解法笔记"
+                                : "把这条回答归档为解法笔记"
+                            }
+                          >
+                            <Icon
+                              name={archived ? "check" : "note"}
+                              size={12}
+                            />
+                            {archived ? "已归档" : "归档到题目"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                }
+                if (event.type === "diagram") {
+                  return (
+                    <DrawioDiagram
+                      key={event.id}
+                      title={event.title}
+                      xml={event.xml}
+                    />
+                  );
+                }
+                if (event.type === "tool") {
+                  if (event.name === "ask_user") return null;
+                  if (event.name === "draw_diagram" && !event.isError) return null;
+                  return (
+                    <details
+                      className={`agent-tool-card ${
+                        event.isError ? "is-error" : ""
+                      }`}
+                      key={event.id}
+                    >
+                      <summary>
+                        <span>{event.isError ? "工具失败" : "使用工具"}</span>
+                        <code>{event.name}</code>
+                      </summary>
+                      <pre>{event.content}</pre>
+                    </details>
+                  );
+                }
+                if (event.type === "question") {
+                  return (
+                    <section className="agent-question-card" key={event.id}>
+                      <span>需要你确认</span>
+                      <strong>{event.question}</strong>
+                      {event.options && event.options.length > 0 && (
+                        <div>
+                          {event.options.map((option) => (
+                            <button
+                              key={option}
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void submitPrompt(option)}
+                            >
+                              {option}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </section>
+                  );
+                }
+                if (event.type === "turn") {
+                  if (event.status === "failed") {
+                    return (
+                      <div
+                        className="agent-turn-notice is-error"
+                        key={event.id}
+                      >
+                        <span>{event.error ?? "本轮生成失败"}</span>
+                        {lastPromptRef.current && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() =>
+                              void submitPrompt(lastPromptRef.current)
+                            }
+                          >
+                            重试上一条
+                          </button>
+                        )}
+                      </div>
+                    );
+                  }
+                  if (event.status === "cancelled") {
+                    return (
+                      <div className="agent-turn-notice" key={event.id}>
+                        已取消本轮
+                      </div>
+                    );
+                  }
+                }
+                return null;
+              })}
+
+              {activeSession?.proposals.map((proposal) => {
+                const stats = diffStats(proposal.diff);
+                const visibleLines = proposal.diff.slice(0, 180);
+                const canApply = canActOnProposal(proposal);
                 return (
-                  <div className="agent-turn-notice is-error" key={event.id}>
-                    <span>{event.error ?? "本轮生成失败"}</span>
-                    {lastPromptRef.current && (
+                  <section className="agent-proposal" key={proposal.id}>
+                    <header>
+                      <div>
+                        <span className="eyebrow">代码修改提案</span>
+                        <strong>{proposal.summary}</strong>
+                      </div>
+                      <span
+                        className={`agent-proposal-status is-${proposal.status}`}
+                      >
+                        {proposalStatusLabel(proposal.status)}
+                      </span>
+                    </header>
+                    <div className="agent-proposal-stats">
+                      <span>基于代码版本 {proposal.baseRevision}</span>
+                      <span className="is-add">+{stats.added}</span>
+                      <span className="is-remove">−{stats.removed}</span>
+                    </div>
+                    <pre className="agent-diff">
+                      {visibleLines.map((line, index) => (
+                        <span
+                          className={`is-${line.kind}`}
+                          key={`${index}-${line.text}`}
+                        >
+                          {line.kind === "add"
+                            ? "+"
+                            : line.kind === "remove"
+                              ? "−"
+                              : " "}{" "}
+                          {line.text}
+                        </span>
+                      ))}
+                    </pre>
+                    {proposal.diff.length > visibleLines.length && (
+                      <small className="agent-diff-note">
+                        仅展示前 {visibleLines.length} 行差异
+                      </small>
+                    )}
+                    {proposalMessages[proposal.id] && (
+                      <p className="agent-proposal-message">
+                        {proposalMessages[proposal.id]}
+                      </p>
+                    )}
+                    {!canApply &&
+                      (proposal.status === "pending" ||
+                        proposal.status === "applied") && (
+                        <p className="agent-proposal-message">
+                          {proposal.status === "pending"
+                            ? "这份提案属于另一道题，返回原题后才可以应用。"
+                            : "这份修改属于另一道题，返回原题后才可以撤销。"}
+                        </p>
+                      )}
+                    <footer>
+                      {proposal.status === "pending" && (
+                        <>
+                          <button
+                            type="button"
+                            className="button primary-button"
+                            disabled={busy || !canApply}
+                            onClick={() => applyProposal(proposal)}
+                          >
+                            {canApply ? "应用到编辑器" : "返回原题后应用"}
+                          </button>
+                          <button
+                            type="button"
+                            className="button secondary-button"
+                            disabled={busy}
+                            onClick={() =>
+                              void updateProposal(proposal.id, "rejected")
+                            }
+                          >
+                            忽略
+                          </button>
+                        </>
+                      )}
+                      {proposal.status === "applied" && (
+                        <button
+                          type="button"
+                          className="button secondary-button"
+                          disabled={busy || !canApply}
+                          onClick={() => undoProposal(proposal)}
+                        >
+                          {canApply ? "撤销这次修改" : "返回原题后撤销"}
+                        </button>
+                      )}
+                      {proposal.status === "conflicted" && (
+                        <button
+                          type="button"
+                          className="button secondary-button"
+                          disabled={busy || !canApply}
+                          onClick={() =>
+                            void submitPrompt(
+                              "代码已经变化，请基于当前代码重新检查。",
+                            )
+                          }
+                        >
+                          {canApply ? "基于新代码重新检查" : "返回原题后重试"}
+                        </button>
+                      )}
+                    </footer>
+                  </section>
+                );
+              })}
+
+              {busy && (
+                <div className="agent-message is-assistant is-streaming is-markdown">
+                  {streamingText ? (
+                    <AgentMarkdown content={streamingText} />
+                  ) : (
+                    <div>正在分析当前页面与训练上下文...</div>
+                  )}
+                  <button type="button" onClick={stopTurn}>
+                    停止生成
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="agent-chat-bottom">
+              {actionError && (
+                <div className="agent-inline-error" role="alert">
+                  {actionError}
+                </div>
+              )}
+              {archiveNotice && (
+                <div className="agent-archive-notice" role="status">
+                  <Icon name="check" size={13} />
+                  <span>{archiveNotice}</span>
+                  <button
+                    type="button"
+                    onClick={() => setArchiveNotice(null)}
+                    aria-label="关闭提示"
+                  >
+                    <Icon name="close" size={12} />
+                  </button>
+                </div>
+              )}
+
+              <footer className="agent-composer">
+                <div className="agent-composer-card">
+                  <textarea
+                    ref={composerRef}
+                    value={draft}
+                    onChange={(event) => setDraft(event.target.value)}
+                    onKeyDown={handleComposerKeyDown}
+                    placeholder={
+                      ready
+                        ? currentContext.kind === "problem"
+                          ? "描述你的思路，或让 Agent 检查代码…"
+                          : "输入问题，或选择上面的提示…"
+                        : "先配置模型后开始对话"
+                    }
+                    disabled={!ready || busy}
+                    rows={2}
+                    aria-label="给 Agent 发送消息"
+                  />
+                  <div className="agent-composer-bar">
+                    <span
+                      className={`agent-composer-context is-${currentContext.kind}`}
+                      title={`当前上下文：${currentContext.title}`}
+                    >
+                      <Icon name={contextIconName(currentContext)} size={12} />
+                      <span>{currentContext.title}</span>
+                    </span>
+                    <div className="agent-composer-actions">
                       <button
                         type="button"
-                        disabled={busy}
-                        onClick={() => void submitPrompt(lastPromptRef.current)}
+                        className="agent-model-button"
+                        onClick={onOpenModelSettings}
+                        title="打开模型设置"
                       >
-                        重试上一条
+                        {config?.configured ? config.model : "配置模型"}
                       </button>
-                    )}
+                      {busy ? (
+                        <button
+                          type="button"
+                          className="agent-send-button is-stop"
+                          onClick={stopTurn}
+                          aria-label="停止生成"
+                          title="停止生成"
+                        >
+                          <span />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="agent-send-button"
+                          disabled={!ready || !draft.trim()}
+                          onClick={() => void submitPrompt(draft)}
+                          aria-label="发送消息"
+                          title="发送消息 (Enter)"
+                        >
+                          <Icon name="send" size={16} />
+                        </button>
+                      )}
+                    </div>
                   </div>
-                );
-              }
-              if (event.status === "cancelled") {
-                return (
-                  <div className="agent-turn-notice" key={event.id}>
-                    已取消本轮
-                  </div>
-                );
-              }
-            }
-            return null;
-          })}
+                </div>
+              </footer>
+            </div>
+          </div>
+        </section>
+      </div>
 
-          {activeSession?.proposals.map((proposal) => {
-            const stats = diffStats(proposal.diff);
-            const visibleLines = proposal.diff.slice(0, 180);
-            const canApply = canActOnProposal(proposal);
-            return (
-              <section className="agent-proposal" key={proposal.id}>
+      {archiveDraft && archiveTopic && (
+        <div
+          className="agent-archive-modal"
+          role="presentation"
+          onMouseDown={() => setArchiveDraft(null)}
+        >
+          <section
+            className="agent-archive-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label="归档解法笔记"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <header>
+              <div>
+                <span>归档解法笔记</span>
+                <strong>关联到题目：{archiveTopic.title}</strong>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={() => setArchiveDraft(null)}
+                aria-label="关闭归档"
+              >
+                <Icon name="close" size={15} />
+              </button>
+            </header>
+            <label>
+              <span>笔记标题</span>
+              <input
+                type="text"
+                value={archiveDraft.title}
+                maxLength={120}
+                onChange={(event) =>
+                  setArchiveDraft((current) =>
+                    current
+                      ? { ...current, title: event.target.value }
+                      : current,
+                  )
+                }
+              />
+            </label>
+            <label className="agent-archive-content">
+              <span>笔记内容（Markdown）</span>
+              <textarea
+                value={archiveDraft.content}
+                rows={10}
+                onChange={(event) =>
+                  setArchiveDraft((current) =>
+                    current
+                      ? { ...current, content: event.target.value }
+                      : current,
+                  )
+                }
+              />
+            </label>
+            {archiveDraft.diagrams.length > 0 && (
+              <fieldset className="agent-archive-diagrams">
+                <legend>附带图示（本地 draw.io）</legend>
+                {archiveDraft.diagrams.map((diagram, index) => (
+                  <label key={`${diagram.title}-${index}`}>
+                    <input
+                      type="checkbox"
+                      checked={diagram.include}
+                      onChange={(event) =>
+                        setArchiveDraft((current) =>
+                          current
+                            ? {
+                                ...current,
+                                diagrams: current.diagrams.map(
+                                  (item, itemIndex) =>
+                                    itemIndex === index
+                                      ? {
+                                          ...item,
+                                          include: event.target.checked,
+                                        }
+                                      : item,
+                                ),
+                              }
+                            : current,
+                        )
+                      }
+                    />
+                    <span>{diagram.title}</span>
+                  </label>
+                ))}
+              </fieldset>
+            )}
+            <footer>
+              <button
+                type="button"
+                className="button secondary-button"
+                onClick={() => setArchiveDraft(null)}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="button primary-button"
+                disabled={!archiveDraft.content.trim()}
+                onClick={confirmArchive}
+              >
+                归档到题目
+              </button>
+            </footer>
+          </section>
+        </div>
+      )}
+
+      {workspaceModal && (
+        <div
+          className="agent-modal-backdrop"
+          role="presentation"
+          onMouseDown={closeWorkspaceModal}
+        >
+          <form
+            className="agent-modal-card"
+            role="dialog"
+            aria-modal="true"
+            aria-label={
+              workspaceModal.type === "create"
+                ? "新建工作区"
+                : workspaceModal.type === "rename"
+                  ? "重命名工作区"
+                  : "删除工作区"
+            }
+            onMouseDown={(event) => event.stopPropagation()}
+            onSubmit={submitWorkspaceModal}
+          >
+            {workspaceModal.type === "delete" ? (
+              <>
                 <header>
                   <div>
-                    <span className="eyebrow">代码修改提案</span>
-                    <strong>{proposal.summary}</strong>
+                    <span className="eyebrow">删除工作区</span>
+                    <strong>{modalWorkspace?.name ?? "工作区"}</strong>
                   </div>
-                  <span className={`agent-proposal-status is-${proposal.status}`}>
-                    {proposalStatusLabel(proposal.status)}
-                  </span>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    onClick={closeWorkspaceModal}
+                    aria-label="关闭"
+                  >
+                    <Icon name="close" size={15} />
+                  </button>
                 </header>
-                <div className="agent-proposal-stats">
-                  <span>基于代码版本 {proposal.baseRevision}</span>
-                  <span className="is-add">+{stats.added}</span>
-                  <span className="is-remove">−{stats.removed}</span>
-                </div>
-                <pre className="agent-diff">
-                  {visibleLines.map((line, index) => (
-                    <span className={`is-${line.kind}`} key={`${index}-${line.text}`}>
-                      {line.kind === "add" ? "+" : line.kind === "remove" ? "−" : " "}{" "}
-                      {line.text}
+                <p className="agent-modal-text">
+                  删除后会同时移除其中的 {modalSessionCount}{" "}
+                  个会话，且无法恢复。
+                </p>
+                <footer>
+                  <button
+                    type="button"
+                    className="button secondary-button"
+                    onClick={closeWorkspaceModal}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    className="button agent-danger-button"
+                    disabled={workspaceBusy}
+                  >
+                    {workspaceBusy ? "正在删除..." : "删除工作区"}
+                  </button>
+                </footer>
+              </>
+            ) : (
+              <>
+                <header>
+                  <div>
+                    <span className="eyebrow">
+                      {workspaceModal.type === "create"
+                        ? "新建工作区"
+                        : "重命名工作区"}
                     </span>
-                  ))}
-                </pre>
-                {proposal.diff.length > visibleLines.length && (
-                  <small className="agent-diff-note">
-                    仅展示前 {visibleLines.length} 行差异
-                  </small>
-                )}
-                {proposalMessages[proposal.id] && (
-                  <p className="agent-proposal-message">
-                    {proposalMessages[proposal.id]}
+                    <strong>
+                      {workspaceModal.type === "create"
+                        ? "创建一个自定义工作区"
+                        : modalWorkspace?.name ?? "重命名工作区"}
+                    </strong>
+                  </div>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    onClick={closeWorkspaceModal}
+                    aria-label="关闭"
+                  >
+                    <Icon name="close" size={15} />
+                  </button>
+                </header>
+                <label>
+                  <span>工作区名称</span>
+                  <input
+                    type="text"
+                    value={workspaceNameDraft}
+                    maxLength={WORKSPACE_NAME_MAX_LENGTH}
+                    onChange={(event) =>
+                      setWorkspaceNameDraft(event.target.value)
+                    }
+                    placeholder="例如：面试冲刺、动态规划专项"
+                    autoFocus
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        closeWorkspaceModal();
+                      }
+                    }}
+                  />
+                </label>
+                {workspaceModal.type === "create" && (
+                  <p className="agent-modal-hint">
+                    自定义工作区用于手动归组会话；新会话仍会读取当前 Focus
+                    页面作为上下文。
                   </p>
                 )}
-                {!canApply &&
-                  (proposal.status === "pending" ||
-                    proposal.status === "applied") && (
-                    <p className="agent-proposal-message">
-                      {proposal.status === "pending"
-                        ? "这份提案属于另一道题，返回原题后才可以应用。"
-                        : "这份修改属于另一道题，返回原题后才可以撤销。"}
-                    </p>
-                  )}
                 <footer>
-                  {proposal.status === "pending" && (
-                    <>
-                      <button
-                        type="button"
-                        className="button primary-button"
-                        disabled={busy || !canApply}
-                        onClick={() => applyProposal(proposal)}
-                      >
-                        {canApply ? "应用到编辑器" : "返回原题后应用"}
-                      </button>
-                      <button
-                        type="button"
-                        className="button secondary-button"
-                        disabled={busy}
-                        onClick={() =>
-                          void updateProposal(proposal.id, "rejected")
-                        }
-                      >
-                        忽略
-                      </button>
-                    </>
-                  )}
-                  {proposal.status === "applied" && (
-                    <button
-                      type="button"
-                      className="button secondary-button"
-                      disabled={busy || !canApply}
-                      onClick={() => undoProposal(proposal)}
-                    >
-                      {canApply ? "撤销这次修改" : "返回原题后撤销"}
-                    </button>
-                  )}
-                  {proposal.status === "conflicted" && (
-                    <button
-                      type="button"
-                      className="button secondary-button"
-                      disabled={busy || !canApply}
-                      onClick={() =>
-                        void submitPrompt("代码已经变化，请基于当前代码重新检查。")
-                      }
-                    >
-                      {canApply ? "基于新代码重新检查" : "返回原题后重试"}
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    className="button secondary-button"
+                    onClick={closeWorkspaceModal}
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="submit"
+                    className="button primary-button"
+                    disabled={!sanitizeWorkspaceName(workspaceNameDraft)}
+                  >
+                    {workspaceModal.type === "create"
+                      ? "创建工作区"
+                      : "保存名称"}
+                  </button>
                 </footer>
-              </section>
-            );
-          })}
-
-          {busy && (
-            <div className="agent-message is-assistant is-streaming is-markdown">
-              {streamingText ? (
-                <AgentMarkdown content={streamingText} />
-              ) : (
-                <div>正在分析当前页面与训练上下文...</div>
-              )}
-              <button type="button" onClick={stopTurn}>
-                停止生成
-              </button>
-            </div>
-          )}
+              </>
+            )}
+          </form>
         </div>
-
-        {actionError && (
-          <div className="agent-inline-error" role="alert">
-            {actionError}
-          </div>
-        )}
-        {archiveNotice && (
-          <div className="agent-archive-notice" role="status">
-            <Icon name="check" size={13} />
-            <span>{archiveNotice}</span>
-            <button
-              type="button"
-              onClick={() => setArchiveNotice(null)}
-              aria-label="关闭提示"
-            >
-              <Icon name="close" size={12} />
-            </button>
-          </div>
-        )}
-
-        <footer className="agent-composer">
-          <textarea
-            value={draft}
-            onChange={(event) => setDraft(event.target.value)}
-            onKeyDown={handleComposerKeyDown}
-            placeholder={
-              ready
-                ? currentContext.kind === "problem"
-                  ? "描述你的思路，或让教练检查代码…"
-                  : "输入问题，或选择上面的提示…"
-                : "先配置模型"
-            }
-            disabled={!ready || busy}
-            rows={2}
-          />
-        </footer>
-
-        {archiveDraft && currentContext.kind === "problem" && (
-          <div
-            className="agent-archive-modal"
-            role="presentation"
-            onMouseDown={() => setArchiveDraft(null)}
-          >
-            <section
-              className="agent-archive-dialog"
-              role="dialog"
-              aria-modal="true"
-              aria-label="归档解法笔记"
-              onMouseDown={(event) => event.stopPropagation()}
-            >
-              <header>
-                <div>
-                  <span>归档解法笔记</span>
-                  <strong>关联到题目：{currentContext.title}</strong>
-                </div>
-                <button
-                  type="button"
-                  className="icon-button"
-                  onClick={() => setArchiveDraft(null)}
-                  aria-label="关闭归档"
-                >
-                  <Icon name="close" size={15} />
-                </button>
-              </header>
-              <label>
-                <span>笔记标题</span>
-                <input
-                  type="text"
-                  value={archiveDraft.title}
-                  maxLength={120}
-                  onChange={(event) =>
-                    setArchiveDraft((current) =>
-                      current
-                        ? { ...current, title: event.target.value }
-                        : current,
-                    )
-                  }
-                />
-              </label>
-              <label className="agent-archive-content">
-                <span>笔记内容（Markdown）</span>
-                <textarea
-                  value={archiveDraft.content}
-                  rows={10}
-                  onChange={(event) =>
-                    setArchiveDraft((current) =>
-                      current
-                        ? { ...current, content: event.target.value }
-                        : current,
-                    )
-                  }
-                />
-              </label>
-              {archiveDraft.diagrams.length > 0 && (
-                <fieldset className="agent-archive-diagrams">
-                  <legend>附带图示（本地 draw.io）</legend>
-                  {archiveDraft.diagrams.map((diagram, index) => (
-                    <label key={`${diagram.title}-${index}`}>
-                      <input
-                        type="checkbox"
-                        checked={diagram.include}
-                        onChange={(event) =>
-                          setArchiveDraft((current) =>
-                            current
-                              ? {
-                                  ...current,
-                                  diagrams: current.diagrams.map(
-                                    (item, itemIndex) =>
-                                      itemIndex === index
-                                        ? {
-                                            ...item,
-                                            include: event.target.checked,
-                                          }
-                                        : item,
-                                  ),
-                                }
-                              : current,
-                          )
-                        }
-                      />
-                      <span>{diagram.title}</span>
-                    </label>
-                  ))}
-                </fieldset>
-              )}
-              <footer>
-                <button
-                  type="button"
-                  className="button secondary-button"
-                  onClick={() => setArchiveDraft(null)}
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  className="button primary-button"
-                  disabled={!archiveDraft.content.trim()}
-                  onClick={confirmArchive}
-                >
-                  归档到题目
-                </button>
-              </footer>
-            </section>
-          </div>
-        )}
-      </aside>
       )}
-      <nav className="agent-rail" aria-label="右侧工具窗口">
-        <div className="agent-rail-top">
-          <button
-            type="button"
-            className={`agent-rail-button ${!collapsed ? "is-active" : ""}`}
-            onClick={onToggleCollapsed}
-            aria-label={collapsed ? "展开 AI 教练" : "收起 AI 教练"}
-            aria-pressed={!collapsed}
-            title={`${collapsed ? "展开" : "收起"} AI 教练 (${toggleShortcut})`}
-          >
-            <Icon name="spark" size={18} />
-            {busy && <i className="agent-rail-busy" aria-hidden="true" />}
-          </button>
-        </div>
-        <div className="agent-rail-bottom">
-          <button
-            type="button"
-            className="agent-rail-button"
-            onClick={onOpenShortcuts}
-            aria-label="快捷键"
-            title={`快捷键 (${isMac ? "⌘/" : "Ctrl+/"})`}
-          >
-            <Icon name="keyboard" size={17} />
-          </button>
-          <button
-            type="button"
-            className="agent-rail-button"
-            onClick={onOpenSettings}
-            aria-label="打开设置"
-            title={`设置 (${isMac ? "⌘," : "Ctrl+,"})`}
-          >
-            <Icon name="settings" size={17} />
-          </button>
-        </div>
-      </nav>
-    </div>
+    </main>
   );
 }

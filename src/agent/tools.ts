@@ -159,7 +159,7 @@ export function agentToolDefinitions(
     definitions.push({
       name: AGENT_TOOL_NAMES.reference,
       description:
-        "读取当前题的参考思路、复杂度、易错点或完整参考实现。默认先用启发式教练引导；当你判断用户明确要求题解/完整思路/完整代码，或用户已反复卡住并请求直接讲解时调用。不要向用户提及模式切换。",
+        "读取当前题的参考思路、复杂度、易错点或完整参考实现。默认先用启发式引导；当你判断用户明确要求题解/完整思路/完整代码，或用户已反复卡住并请求直接讲解时调用。不要向用户提及模式切换。",
       parameters: objectParameters(
         {
           section: {
@@ -171,26 +171,24 @@ export function agentToolDefinitions(
       ),
     });
   }
-  if (context.kind === "problem") {
-    definitions.push({
-      name: AGENT_TOOL_NAMES.drawDiagram,
-      description: DRAW_DIAGRAM_RULES,
-      parameters: objectParameters(
-        {
-          title: {
-            type: "string",
-            description: "图示标题，用一句话说明这张图画的是什么，不超过 40 字",
-          },
-          xml: {
-            type: "string",
-            description:
-              "draw.io 图表 XML：mxCell 元素列表（紧凑写法），不含 mxfile/mxGraphModel/root 包装",
-          },
+  definitions.push({
+    name: AGENT_TOOL_NAMES.drawDiagram,
+    description: DRAW_DIAGRAM_RULES,
+    parameters: objectParameters(
+      {
+        title: {
+          type: "string",
+          description: "图示标题，用一句话说明这张图画的是什么，不超过 40 字",
         },
-        ["title", "xml"],
-      ),
-    });
-  }
+        xml: {
+          type: "string",
+          description:
+            "draw.io 图表 XML：mxCell 元素列表（紧凑写法），不含 mxfile/mxGraphModel/root 包装",
+        },
+      },
+      ["title", "xml"],
+    ),
+  });
   return definitions;
 }
 

@@ -191,7 +191,8 @@ test("problem tools include reference and draw_diagram without manual modes", ()
   const system = buildAgentModelMessages(createSession(), createSurface())[0];
   assert.equal(system.role, "system");
   assert.match(system.content, /自动决定/);
-  assert.doesNotMatch(system.content, /当前是教练模式|当前是用户显式选择的题解模式/);
+  assert.match(system.content, /默认采用启发式引导/);
+  assert.doesNotMatch(system.content, /教练模式|用户显式选择的题解模式/);
 });
 
 test("page context hides code tools and describes a read-only page", async () => {
@@ -200,7 +201,7 @@ test("page context hides code tools and describes a read-only page", async () =>
   assert.equal(pageNames.includes("run_samples"), false);
   assert.equal(pageNames.includes("propose_code_change"), false);
   assert.equal(pageNames.includes("read_reference_section"), false);
-  assert.equal(pageNames.includes("draw_diagram"), false);
+  assert.equal(pageNames.includes("draw_diagram"), true);
   const pageSession: AgentSession = {
     ...createSession(),
     id: "session_page_1234",
@@ -247,6 +248,7 @@ test("page session completes a turn with page context and no code tools", async 
   });
   assert.equal(seenTools.includes("run_samples"), false);
   assert.equal(seenTools.includes("propose_code_change"), false);
+  assert.equal(seenTools.includes("draw_diagram"), true);
   assert.match(seenAttached, /当前页面：今日计划/);
   const turn = session.events.at(-1);
   assert.equal(turn?.type, "turn");

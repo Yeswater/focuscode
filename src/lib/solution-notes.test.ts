@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   addArchivedSolutionNote,
+  collectArchivedSolutionNotes,
   createArchivedSolutionNote,
   normalizeArchivedNotes,
   removeArchivedSolutionNote,
+  solutionNoteStorageKeys,
 } from "./solution-notes";
 
 const diagram = {
@@ -89,5 +91,72 @@ test("archived notes are added newest-first per topic and can be removed", () =>
         content: "   ",
       }),
     /缺少题目或内容/,
+  );
+});
+
+test("linked solution notes cover local, LeetCode remote and NowCoder keys", () => {
+  assert.deepEqual(
+    solutionNoteStorageKeys({
+      topicId: " two-sum ",
+      leetcodeSlug: " two-sum ",
+      nowcoderUuid: " nc-uuid ",
+    }),
+    ["two-sum", "remote:two-sum", "nowcoder:nc-uuid"],
+  );
+  assert.deepEqual(solutionNoteStorageKeys({}), []);
+
+  const local = createArchivedSolutionNote({
+    topicId: "two-sum",
+    title: "本地题解",
+    content: "哈希表",
+  });
+  const remote = createArchivedSolutionNote({
+    topicId: "remote:two-sum",
+    title: "远端题解",
+    content: "双指针",
+  });
+  const nowcoder = createArchivedSolutionNote({
+    topicId: "nowcoder:nc-uuid",
+    title: "牛客题解",
+    content: "栈",
+  });
+  const archivedNotes = {
+    [local.topicId]: [{ ...local, createdAt: 100 }],
+    [remote.topicId]: [{ ...remote, createdAt: 300 }],
+    [nowcoder.topicId]: [{ ...nowcoder, createdAt: 200 }],
+  };
+
+  const linked = collectArchivedSolutionNotes(
+    archivedNotes,
+    solutionNoteStorageKeys({
+      topicId: "two-sum",
+      leetcodeSlug: "two-sum",
+    }),
+  );
+  assert.deepEqual(
+    linked.map((note) => note.title),
+    ["远端题解", "本地题解"],
+  );
+  assert.equal(
+    collectArchivedSolutionNotes(
+      archivedNotes,
+      solutionNoteStorageKeys({ nowcoderUuid: "nc-uuid" }),
+    )[0].title,
+    "牛客题解",
+  );
+
+  const duplicated = {
+    ...archivedNotes,
+    "remote:two-sum": [{ ...remote, id: local.id, createdAt: 500 }],
+  };
+  assert.equal(
+    collectArchivedSolutionNotes(
+      duplicated,
+      solutionNoteStorageKeys({
+        topicId: "two-sum",
+        leetcodeSlug: "two-sum",
+      }),
+    ).filter((note) => note.id === local.id).length,
+    1,
   );
 });
