@@ -221,7 +221,7 @@ test("启动预取学习库后，设置与草稿可同步命中", async () => {
   );
 });
 
-test("教练会话使用独立存储区域，不混入学习快照或缓存", async () => {
+test("Agent 会话使用独立存储区域，不混入学习快照或缓存", async () => {
   await saveDocument("learning", "snapshot", { notes: { demo: "保留" } });
   await saveDocument("agent", "session:demo-agent", {
     schemaVersion: 1,

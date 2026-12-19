@@ -112,7 +112,7 @@ export function AgentSettingsSection() {
   const deepseekModel = normalizeDeepSeekModel(model);
 
   return (
-    <section className="settings-agent" aria-label="AI 教练模型">
+    <section className="settings-agent" aria-label="Agent 模型">
       <div className="settings-agent-head">
         <div>
           <strong>模型 Provider</strong>

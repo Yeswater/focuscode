@@ -10,7 +10,8 @@ export type AppView =
   | "practice"
   | "mock"
   | "patterns"
-  | "library";
+  | "library"
+  | "agent";
 
 export type LeetCodeTarget = {
   slug: string;

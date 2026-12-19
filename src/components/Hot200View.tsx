@@ -6,6 +6,10 @@ import {
   type Hot200Stage,
 } from "../data/hot200";
 import type { LeetCodeAccount } from "../lib/leetcode-account";
+import {
+  collectArchivedSolutionNotes,
+  solutionNoteStorageKeys,
+} from "../lib/solution-notes";
 import type { LeetCodeSyncState } from "../lib/use-leetcode-sync";
 import type {
   AppSnapshot,
@@ -16,6 +20,8 @@ import type {
 } from "../types";
 import { CodexSelect } from "./CodexSelect";
 import { Icon } from "./Icon";
+import { LinkedSolutionButton } from "./LinkedSolutionButton";
+import { SolutionNotesModal } from "./SolutionNotesModal";
 
 type Hot200ViewProps = {
   snapshot: AppSnapshot;
@@ -25,6 +31,7 @@ type Hot200ViewProps = {
   onPractice: (topicId: string) => void;
   onOpenLeetCode: (target: LeetCodeTarget) => void;
   onSetStatus: (questionNumber: number, status: Hot200Status) => void;
+  onDeleteArchivedNote?: (topicId: string, noteId: string) => void;
 };
 
 type StageFilter = "全部" | Hot200Stage;
@@ -50,6 +57,13 @@ const statusOptions = (Object.keys(statusLabels) as Hot200Status[]).map(
   (value) => ({ value, label: statusLabels[value] }),
 );
 
+function solutionNoteKeysForProblem(problem: Hot200Problem) {
+  return solutionNoteStorageKeys({
+    topicId: problem.localTopicId,
+    leetcodeSlug: problem.slug,
+  });
+}
+
 export function Hot200View({
   snapshot,
   topics,
@@ -58,12 +72,17 @@ export function Hot200View({
   onPractice,
   onOpenLeetCode,
   onSetStatus,
+  onDeleteArchivedNote,
 }: Hot200ViewProps) {
   const [stage, setStage] = useState<StageFilter>("全部");
   const [difficulty, setDifficulty] = useState<DifficultyFilter>("全部");
   const [status, setStatus] = useState<StatusFilter>("all");
   const [query, setQuery] = useState("");
   const [page, setPage] = useState(0);
+  const [solutionTarget, setSolutionTarget] = useState<{
+    title: string;
+    keys: string[];
+  } | null>(null);
 
   const localTopics = useMemo(
     () =>
@@ -123,6 +142,22 @@ export function Hot200View({
         ]),
       ) as Record<Hot200Stage, number>,
     [],
+  );
+
+  const linkedSolutionCount = useMemo(
+    () =>
+      hot200Problems.reduce(
+        (count, problem) =>
+          count +
+          (collectArchivedSolutionNotes(
+            snapshot.archivedNotes,
+            solutionNoteKeysForProblem(problem),
+          ).length > 0
+            ? 1
+            : 0),
+        0,
+      ),
+    [snapshot.archivedNotes],
   );
 
   const filtered = useMemo(() => {
@@ -273,6 +308,9 @@ export function Hot200View({
             <span>
               第 {safePage + 1} / {pageCount} 页
             </span>
+            <span>
+              已关联题解 <strong>{linkedSolutionCount}</strong> 道
+            </span>
           </div>
 
           <div className="hot200-list">
@@ -281,6 +319,11 @@ export function Hot200View({
               const localTopic = problem.localTopicId
                 ? localTopics.get(problem.localTopicId)
                 : undefined;
+              const noteKeys = solutionNoteKeysForProblem(problem);
+              const linkedNotes = collectArchivedSolutionNotes(
+                snapshot.archivedNotes,
+                noteKeys,
+              );
               const solvedOnLeetCode = leetcodeSync.solved.has(problem.slug);
               const attemptedOnLeetCode =
                 !solvedOnLeetCode &&
@@ -299,6 +342,15 @@ export function Hot200View({
                       {problem.paidOnly && (
                         <span className="paid-only">会员题 · 本地自建题面与用例</span>
                       )}
+                      <LinkedSolutionButton
+                        count={linkedNotes.length}
+                        onClick={() =>
+                          setSolutionTarget({
+                            title: problem.title,
+                            keys: noteKeys,
+                          })
+                        }
+                      />
                     </div>
                     {leetcodeAccount.connected && solvedOnLeetCode && (
                       <span
@@ -427,6 +479,21 @@ export function Hot200View({
           )}
         </section>
       </div>
+      {solutionTarget && (
+        <SolutionNotesModal
+          topic={{ title: solutionTarget.title }}
+          notes={collectArchivedSolutionNotes(
+            snapshot.archivedNotes,
+            solutionTarget.keys,
+          )}
+          onDelete={
+            onDeleteArchivedNote
+              ? (note) => onDeleteArchivedNote(note.topicId, note.id)
+              : undefined
+          }
+          onClose={() => setSolutionTarget(null)}
+        />
+      )}
     </main>
   );
 }

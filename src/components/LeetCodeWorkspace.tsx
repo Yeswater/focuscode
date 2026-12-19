@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   addProblemToDefaultFavorite,
   fetchDefaultFavoriteSlug,
@@ -30,6 +30,7 @@ type LeetCodeWorkspaceProps = {
   target: LeetCodeTarget;
   leetcodeAccount: LeetCodeAccount;
   leetcodeStatus?: "solved" | "attempted" | "none";
+  active?: boolean;
   onBack: () => void;
   onSubmission: (input: Omit<Submission, "id" | "createdAt">) => void;
   onRefreshSync: () => void | Promise<void>;
@@ -62,10 +63,14 @@ export function LeetCodeWorkspace({
   target,
   leetcodeAccount,
   leetcodeStatus = "none",
+  active = true,
   onBack,
   onSubmission,
   onRefreshSync,
 }: LeetCodeWorkspaceProps) {
+  const editorId = useId();
+  const testInputId = useId();
+  const consoleId = useId();
   const accountScope = leetcodeAccount.connected
     ? leetcodeAccount.userSlug ?? leetcodeAccount.username ?? "connected"
     : "anonymous";
@@ -120,6 +125,7 @@ export function LeetCodeWorkspace({
   }, [detail]);
 
   useEffect(() => {
+    if (!active) return;
     function handleShortcut(event: KeyboardEvent) {
       if (
         event.defaultPrevented ||
@@ -141,8 +147,8 @@ export function LeetCodeWorkspace({
       const insideWorkbench =
         targetEl instanceof Element && Boolean(targetEl.closest(".lc-workbench"));
       const editorFocused =
-        document.activeElement?.id === "lc-code-editor" ||
-        document.activeElement?.id === "lc-test-input";
+        document.activeElement?.id === editorId ||
+        document.activeElement?.id === testInputId;
       if (!insideWorkbench && !editorFocused) return;
       if (
         event.code === "Equal" ||
@@ -174,7 +180,7 @@ export function LeetCodeWorkspace({
     }
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, []);
+  }, [active]);
 
   async function execute(mode: "run" | "submit") {
     if (!detail || running) return;
@@ -519,7 +525,7 @@ export function LeetCodeWorkspace({
           {detail ? (
             isJava ? (
               <JavaEditor
-                id="lc-code-editor"
+                id={editorId}
                 value={code}
                 onChange={setCode}
                 onRun={() => void execute("run")}
@@ -528,7 +534,7 @@ export function LeetCodeWorkspace({
               />
             ) : (
               <textarea
-                id="lc-code-editor"
+                id={editorId}
                 className="lc-plain-editor"
                 value={code}
                 onChange={(event) => setCode(event.target.value)}
@@ -553,12 +559,12 @@ export function LeetCodeWorkspace({
           )}
 
           <div className="lc-testcase-row">
-            <label htmlFor="lc-test-input">
+            <label htmlFor={testInputId}>
               运行输入
               <small>按平台样例自动填充，每行一个参数</small>
             </label>
             <textarea
-              id="lc-test-input"
+              id={testInputId}
               value={testInput}
               onChange={(event) => setTestInput(event.target.value)}
               rows={2}
@@ -610,7 +616,7 @@ export function LeetCodeWorkspace({
                 type="button"
                 onClick={() => setConsoleOpen((current) => !current)}
                 aria-expanded={consoleOpen}
-                aria-controls="lc-console-body"
+                aria-controls={consoleId}
                 title={consoleOpen ? "收起运行结果 (⌘J)" : "展开运行结果 (⌘J)"}
               >
                 <span
@@ -642,7 +648,7 @@ export function LeetCodeWorkspace({
             </header>
             <div
               className="console-body"
-              id="lc-console-body"
+              id={consoleId}
               hidden={!consoleOpen}
             >
               {judge ? (

@@ -27,8 +27,13 @@ export type IconName =
   | "code"
   | "note"
   | "close"
+  | "plus"
   | "calendar"
   | "panel"
+  | "folder"
+  | "edit"
+  | "pin"
+  | "send"
   | "maximize"
   | "minimize"
   | "keyboard"
@@ -163,6 +168,7 @@ export function Icon({ name, size = 18, ...props }: IconProps) {
       </>
     ),
     close: <path d="m6 6 12 12M18 6 6 18" />,
+    plus: <path d="M12 5v14M5 12h14" />,
     calendar: (
       <>
         <rect x="3" y="5" width="18" height="16" rx="2" />
@@ -175,6 +181,22 @@ export function Icon({ name, size = 18, ...props }: IconProps) {
         <path d="M9 4v16" />
       </>
     ),
+    folder: (
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    ),
+    edit: (
+      <>
+        <path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17z" />
+        <path d="m14 7 3 3" />
+      </>
+    ),
+    pin: (
+      <>
+        <path d="M9 3h6l-1 5 3 3H7l3-3z" />
+        <path d="M12 11v10" />
+      </>
+    ),
+    send: <path d="M12 19V5M6 11l6-6 6 6" />,
     maximize: (
       <>
         <path d="M8 3H3v5M3 3l6 6M16 3h5v5M21 3l-6 6" />

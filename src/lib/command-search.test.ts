@@ -103,10 +103,20 @@ test("页面与操作可被搜索并返回对应动作", () => {
     .find((item) => item.id === "action:shortcuts");
   assert.deepEqual(shortcuts?.action, { type: "open-shortcuts" });
 
+  const newAgent = searchCommands(build(), "新建 Agent")
+    .flatMap((section) => section.items)
+    .find((item) => item.id === "action:new-agent");
+  assert.deepEqual(newAgent?.action, { type: "new-agent" });
+
   const mock = searchCommands(build(), "模拟面试")
     .flatMap((section) => section.items)
     .find((item) => item.id === "page:mock");
   assert.deepEqual(mock?.action, { type: "navigate", view: "mock" });
+
+  const agent = searchCommands(build(), "Agent")
+    .flatMap((section) => section.items)
+    .find((item) => item.id === "page:agent");
+  assert.deepEqual(agent?.action, { type: "navigate", view: "agent" });
 });
 
 test("最近练习按时间倒序展示且不出现在带关键词的结果里", () => {

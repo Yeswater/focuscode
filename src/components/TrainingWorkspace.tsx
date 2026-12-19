@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { AgentSurface } from "../agent/surface";
 import { getVisualTutorial } from "../data/visualTutorials";
 import { runJavaSolution } from "../lib/java-runner-client";
@@ -8,6 +8,10 @@ import {
   stringCodec,
   usePersistentValue,
 } from "../lib/persistent-value";
+import {
+  collectArchivedSolutionNotes,
+  solutionNoteStorageKeys,
+} from "../lib/solution-notes";
 import { getReviewLabel } from "../lib/training";
 import type { RunnerCaseResult, RunnerResult } from "../lib/runner";
 import type {
@@ -33,6 +37,7 @@ type TrainingWorkspaceProps = {
   sessionKind: TrainingSession["kind"];
   initialStep?: TrainingStep;
   mockDurationMinutes?: number;
+  active?: boolean;
   onBack: () => void;
   onStepChange?: (step: TrainingStep) => void;
   onSubmission: (result: RunnerResult, code: string) => void;
@@ -139,6 +144,7 @@ export function TrainingWorkspace({
   sessionKind,
   initialStep = "understand",
   mockDurationMinutes = 45,
+  active = true,
   onBack,
   onStepChange,
   onSubmission,
@@ -150,6 +156,8 @@ export function TrainingWorkspace({
   onDeleteArchivedNote,
 }: TrainingWorkspaceProps) {
   const draftStorageKey = editorDraftKey(topic.id, mode);
+  const editorId = useId();
+  const consoleId = useId();
   const [code, setStoredCode] = usePersistentValue(
     "learning",
     `draft:${draftStorageKey}`,
@@ -180,7 +188,17 @@ export function TrainingWorkspace({
   const [visualOpen, setVisualOpen] = useState(false);
   const [videoOpen, setVideoOpen] = useState(false);
   const [notesOpen, setNotesOpen] = useState(false);
-  const archivedNotes = snapshot.archivedNotes[topic.id] ?? [];
+  const archivedNotes = useMemo(
+    () =>
+      collectArchivedSolutionNotes(
+        snapshot.archivedNotes,
+        solutionNoteStorageKeys({
+          topicId: topic.id,
+          leetcodeSlug: topic.slug,
+        }),
+      ),
+    [snapshot.archivedNotes, topic.id, topic.slug],
+  );
   const [editorFontSize, setEditorFontSize] = usePersistentValue(
     "learning",
     `setting:${EDITOR_FONT_STORAGE_KEY}`,
@@ -248,12 +266,13 @@ export function TrainingWorkspace({
   }, [step]);
 
   useEffect(() => {
+    if (!active) return;
     function handleZoomShortcut(event: KeyboardEvent) {
       if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
       const target = event.target;
       const insideWorkbench =
         target instanceof Element && Boolean(target.closest(".code-workbench"));
-      const editorFocused = document.activeElement?.id === "code-editor";
+      const editorFocused = document.activeElement?.id === editorId;
       if (!insideWorkbench && !editorFocused) return;
       if (
         event.code === "Equal" ||
@@ -289,9 +308,10 @@ export function TrainingWorkspace({
     }
     window.addEventListener("keydown", handleZoomShortcut);
     return () => window.removeEventListener("keydown", handleZoomShortcut);
-  }, []);
+  }, [active]);
 
   useEffect(() => {
+    if (!active) return;
     function handleWorkspaceShortcut(event: KeyboardEvent) {
       if (
         event.defaultPrevented ||
@@ -325,7 +345,7 @@ export function TrainingWorkspace({
 
     window.addEventListener("keydown", handleWorkspaceShortcut);
     return () => window.removeEventListener("keydown", handleWorkspaceShortcut);
-  }, []);
+  }, [active]);
 
   useEffect(() => {
     if (
@@ -714,7 +734,7 @@ export function TrainingWorkspace({
             </div>
           </div>
           <JavaEditor
-            id="code-editor"
+            id={editorId}
             value={code}
             onChange={updateCode}
             onRun={() => void runTests()}
@@ -768,7 +788,7 @@ export function TrainingWorkspace({
                 type="button"
                 onClick={() => setConsoleOpen((current) => !current)}
                 aria-expanded={consoleOpen}
-                aria-controls="run-console-body"
+                aria-controls={consoleId}
                 title={consoleOpen ? "收起运行结果 (⌘J)" : "展开运行结果 (⌘J)"}
               >
                 <span
@@ -807,7 +827,7 @@ export function TrainingWorkspace({
             </header>
             <div
               className="console-body"
-              id="run-console-body"
+              id={consoleId}
               hidden={!consoleOpen}
             >
                 {result ? (
@@ -1026,7 +1046,7 @@ export function TrainingWorkspace({
                 onClick={() => {
                   setStep("code");
                   window.setTimeout(() => {
-                    document.getElementById("code-editor")?.focus();
+                    document.getElementById(editorId)?.focus();
                   }, 0);
                 }}
               >
@@ -1068,7 +1088,7 @@ export function TrainingWorkspace({
                 className="button secondary-button panel-next"
                 type="button"
                 onClick={() => {
-                  document.getElementById("code-editor")?.focus();
+                  document.getElementById(editorId)?.focus();
                 }}
               >
                 回到编辑器继续写
@@ -1204,7 +1224,7 @@ export function TrainingWorkspace({
           notes={archivedNotes}
           onDelete={
             onDeleteArchivedNote
-              ? (noteId) => onDeleteArchivedNote(topic.id, noteId)
+              ? (note) => onDeleteArchivedNote(note.topicId, note.id)
               : undefined
           }
           onClose={() => setNotesOpen(false)}

@@ -6,6 +6,10 @@ import {
 } from "../lib/persistent-value";
 import { useSessionQuery } from "../lib/query-cache";
 import {
+  collectArchivedSolutionNotes,
+  solutionNoteStorageKeys,
+} from "../lib/solution-notes";
+import {
   collectNowCoderSectionQuestions,
   fetchNowCoderCatalog,
   fetchNowCoderKnowledge,
@@ -21,19 +25,24 @@ import {
   type NowCoderQuestionPage,
   type NowCoderTopic,
 } from "../lib/nowcoder-client";
+import type { AppSnapshot } from "../types";
 import { CodexSelect } from "./CodexSelect";
 import { Icon } from "./Icon";
+import { LinkedSolutionButton } from "./LinkedSolutionButton";
+import { SolutionNotesModal } from "./SolutionNotesModal";
 
 type NowCoderPageProps = {
   account: NowCoderAccount;
   loginBusy: boolean;
   restoreBusy: boolean;
   loginMessage: string | null;
+  archivedNotes: AppSnapshot["archivedNotes"];
   onOpenProblem: (target: NowCoderProblemTarget) => void;
   onLogin: () => void;
   onRestore: () => void;
   onCancelLogin: () => void;
   onLogout: () => void | Promise<void>;
+  onDeleteArchivedNote?: (topicId: string, noteId: string) => void;
 };
 
 type DifficultyFilter = "" | "1" | "2" | "3" | "4" | "5";
@@ -70,11 +79,13 @@ export function NowCoderPage({
   loginBusy,
   restoreBusy,
   loginMessage,
+  archivedNotes,
   onOpenProblem,
   onLogin,
   onRestore,
   onCancelLogin,
   onLogout,
+  onDeleteArchivedNote,
 }: NowCoderPageProps) {
   const [selectedTopicId, setSelectedTopicId, selectedTopicSetting] =
     usePersistentValue<number | null>(
@@ -93,6 +104,10 @@ export function NowCoderPage({
   const [status, setStatus] = useState<StatusFilter>("");
   const [page, setPage] = useState(1);
   const [jumpValue, setJumpValue] = useState("");
+  const [solutionTarget, setSolutionTarget] = useState<{
+    title: string;
+    keys: string[];
+  } | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const connected = account.connected;
@@ -264,54 +279,76 @@ export function NowCoderPage({
 
   function renderQuestionRow(question: NowCoderQuestion) {
     const tone = nowCoderDifficultyTone(question.difficulty);
+    const noteKeys = solutionNoteStorageKeys({
+      nowcoderUuid: question.uuid,
+    });
+    const linkedNotes = collectArchivedSolutionNotes(
+      archivedNotes,
+      noteKeys,
+    );
     return (
-      <button
+      <div
         key={`${question.questionId}-${question.uuid}`}
-        type="button"
-        className={`lc-row nc-row is-${question.status}`}
-        onClick={() => openQuestion(question)}
+        className={`lc-list-item is-${question.status} ${
+          linkedNotes.length > 0 ? "has-solution-notes" : ""
+        }`}
       >
-        <span className="lc-row-id">{question.number}</span>
-        <span className="lc-row-main">
-          <span className="lc-row-title">
-            <strong>{question.title}</strong>
-            {question.memberOnly && (
-              <span
-                className="nc-member-badge"
-                title="牛客会员题，仅标记会员属性，不绕过内容权限"
-              >
-                会员
-              </span>
-            )}
-          </span>
-          <span className="lc-row-tags">
-            {question.tags.slice(0, 3).map((tag) => (
-              <span key={tag}>{tag}</span>
-            ))}
-          </span>
-        </span>
-        <span
-          className="lc-row-rate"
-          title={
-            question.acceptRate != null
-              ? `平台通过率 ${question.acceptRate.toFixed(1)}%`
-              : "暂无通过率"
-          }
+        <button
+          type="button"
+          className={`lc-row nc-row is-${question.status}`}
+          onClick={() => openQuestion(question)}
         >
-          {question.acceptRate != null
-            ? `${question.acceptRate.toFixed(1)}%`
-            : "—"}
-        </span>
-        <span className={`difficulty-badge ${tone}`}>
-          {question.difficultyLabel}
-        </span>
-        <span className={`lc-row-status is-${question.status}`}>
-          {statusLabel(question.status, connected)}
-        </span>
-        <span className="lc-row-open" aria-hidden="true">
-          <Icon name="chevron" size={14} />
-        </span>
-      </button>
+          <span className="lc-row-id">{question.number}</span>
+          <span className="lc-row-main">
+            <span className="lc-row-title">
+              <strong>{question.title}</strong>
+              {question.memberOnly && (
+                <span
+                  className="nc-member-badge"
+                  title="牛客会员题，仅标记会员属性，不绕过内容权限"
+                >
+                  会员
+                </span>
+              )}
+            </span>
+            <span className="lc-row-tags">
+              {question.tags.slice(0, 3).map((tag) => (
+                <span key={tag}>{tag}</span>
+              ))}
+            </span>
+          </span>
+          <span
+            className="lc-row-rate"
+            title={
+              question.acceptRate != null
+                ? `平台通过率 ${question.acceptRate.toFixed(1)}%`
+                : "暂无通过率"
+            }
+          >
+            {question.acceptRate != null
+              ? `${question.acceptRate.toFixed(1)}%`
+              : "—"}
+          </span>
+          <span className={`difficulty-badge ${tone}`}>
+            {question.difficultyLabel}
+          </span>
+          <span className={`lc-row-status is-${question.status}`}>
+            {statusLabel(question.status, connected)}
+          </span>
+          <span className="lc-row-open" aria-hidden="true">
+            <Icon name="chevron" size={14} />
+          </span>
+        </button>
+        <LinkedSolutionButton
+          count={linkedNotes.length}
+          onClick={() =>
+            setSolutionTarget({
+              title: question.title,
+              keys: noteKeys,
+            })
+          }
+        />
+      </div>
     );
   }
 
@@ -668,6 +705,21 @@ export function NowCoderPage({
           )}
         </div>
       </section>
+      {solutionTarget && (
+        <SolutionNotesModal
+          topic={{ title: solutionTarget.title }}
+          notes={collectArchivedSolutionNotes(
+            archivedNotes,
+            solutionTarget.keys,
+          )}
+          onDelete={
+            onDeleteArchivedNote
+              ? (note) => onDeleteArchivedNote(note.topicId, note.id)
+              : undefined
+          }
+          onClose={() => setSolutionTarget(null)}
+        />
+      )}
     </main>
   );
 }

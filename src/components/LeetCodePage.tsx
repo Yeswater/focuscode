@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { hot200Problems } from "../data/hot200";
+import { bankTopicIdBySlug } from "../data/localProblems";
 import type { LeetCodeAccount } from "../lib/leetcode-account";
 import {
   createJsonCodec,
@@ -16,16 +17,24 @@ import {
   type LeetCodeProblemPage,
   type LeetCodeProgressStatus,
 } from "../lib/leetcode-client";
+import {
+  collectArchivedSolutionNotes,
+  solutionNoteStorageKeys,
+} from "../lib/solution-notes";
 import type { LeetCodeSyncState } from "../lib/use-leetcode-sync";
-import type { LeetCodeTarget } from "../types";
+import type { AppSnapshot, LeetCodeTarget } from "../types";
 import { CodexSelect } from "./CodexSelect";
 import { Icon } from "./Icon";
+import { LinkedSolutionButton } from "./LinkedSolutionButton";
+import { SolutionNotesModal } from "./SolutionNotesModal";
 
 type LeetCodePageProps = {
   leetcodeAccount: LeetCodeAccount;
   leetcodeSync: LeetCodeSyncState & { refresh: () => Promise<void> };
+  archivedNotes: AppSnapshot["archivedNotes"];
   onOpenProblem: (target: LeetCodeTarget) => void;
   onOpenSettings: () => void;
+  onDeleteArchivedNote?: (topicId: string, noteId: string) => void;
 };
 
 type DifficultyFilter = "" | "Easy" | "Medium" | "Hard";
@@ -152,11 +161,20 @@ function statusLabelFor(
   return STATUS_LABELS[status];
 }
 
+function solutionNoteKeysForSlug(slug: string) {
+  return solutionNoteStorageKeys({
+    topicId: bankTopicIdBySlug.get(slug),
+    leetcodeSlug: slug,
+  });
+}
+
 export function LeetCodePage({
   leetcodeAccount,
   leetcodeSync,
+  archivedNotes,
   onOpenProblem,
   onOpenSettings,
+  onDeleteArchivedNote,
 }: LeetCodePageProps) {
   const [prefs, setPrefs] = usePersistentValue(
     "learning",
@@ -194,6 +212,10 @@ export function LeetCodePage({
   const [checkinBusy, setCheckinBusy] = useState(false);
   const [checkinMessage, setCheckinMessage] = useState<string | null>(null);
   const [jumpValue, setJumpValue] = useState("");
+  const [solutionTarget, setSolutionTarget] = useState<{
+    title: string;
+    keys: string[];
+  } | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const connected = leetcodeAccount.connected;
@@ -592,65 +614,85 @@ export function LeetCodePage({
           {pageData?.problems.map((problem) => {
             const currentStatus = effectiveStatus(problem);
             const hot = hotBySlug.get(problem.slug);
+            const noteKeys = solutionNoteKeysForSlug(problem.slug);
+            const linkedNotes = collectArchivedSolutionNotes(
+              archivedNotes,
+              noteKeys,
+            );
             return (
-              <button
+              <div
                 key={problem.slug}
-                type="button"
-                className={`lc-row is-${currentStatus}`}
-                onClick={() => openProblem(problem)}
+                className={`lc-list-item is-${currentStatus} ${
+                  linkedNotes.length > 0 ? "has-solution-notes" : ""
+                }`}
               >
-                <span className="lc-row-id">{problem.frontendId}</span>
-                <span className="lc-row-main">
-                  <span className="lc-row-title">
-                    <strong>{problem.title}</strong>
-                    {problem.paidOnly && (
-                      <span
-                        className="paid-only"
-                        title="LeetCode 会员题，仅标记，不读取付费内容"
-                      >
-                        会员
-                      </span>
-                    )}
-                    {hot && (
-                      <span
-                        className="lc-hot-chip"
-                        title={`Hot 200 第 ${hot.rank} 题 · ${hot.stage}阶段 · ${hot.tags.join("、")}`}
-                      >
-                        Hot 200 #{hot.rank}
-                      </span>
-                    )}
+                <button
+                  type="button"
+                  className={`lc-row is-${currentStatus}`}
+                  onClick={() => openProblem(problem)}
+                >
+                  <span className="lc-row-id">{problem.frontendId}</span>
+                  <span className="lc-row-main">
+                    <span className="lc-row-title">
+                      <strong>{problem.title}</strong>
+                      {problem.paidOnly && (
+                        <span
+                          className="paid-only"
+                          title="LeetCode 会员题，仅标记，不读取付费内容"
+                        >
+                          会员
+                        </span>
+                      )}
+                      {hot && (
+                        <span
+                          className="lc-hot-chip"
+                          title={`Hot 200 第 ${hot.rank} 题 · ${hot.stage}阶段 · ${hot.tags.join("、")}`}
+                        >
+                          Hot 200 #{hot.rank}
+                        </span>
+                      )}
+                    </span>
+                    <span className="lc-row-tags">
+                      {problem.tags.slice(0, 3).map((tag) => (
+                        <span key={tag}>{tag}</span>
+                      ))}
+                      {!problem.tags.length && <span>LeetCode 公开题</span>}
+                    </span>
                   </span>
-                  <span className="lc-row-tags">
-                    {problem.tags.slice(0, 3).map((tag) => (
-                      <span key={tag}>{tag}</span>
-                    ))}
-                    {!problem.tags.length && <span>LeetCode 公开题</span>}
+                  <span
+                    className="lc-row-rate"
+                    title={
+                      problem.acRate != null
+                        ? `平台通过率 ${problem.acRate.toFixed(1)}%`
+                        : "暂无通过率"
+                    }
+                  >
+                    {problem.acRate != null
+                      ? `${problem.acRate.toFixed(1)}%`
+                      : "—"}
                   </span>
-                </span>
-                <span
-                  className="lc-row-rate"
-                  title={
-                    problem.acRate != null
-                      ? `平台通过率 ${problem.acRate.toFixed(1)}%`
-                      : "暂无通过率"
+                  <span
+                    className={`difficulty-badge ${problem.difficulty.toLowerCase()}`}
+                  >
+                    {problem.difficulty}
+                  </span>
+                  <span className={`lc-row-status is-${currentStatus}`}>
+                    {statusLabelFor(currentStatus, connected)}
+                  </span>
+                  <span className="lc-row-open" aria-hidden="true">
+                    <Icon name="chevron" size={14} />
+                  </span>
+                </button>
+                <LinkedSolutionButton
+                  count={linkedNotes.length}
+                  onClick={() =>
+                    setSolutionTarget({
+                      title: problem.title,
+                      keys: noteKeys,
+                    })
                   }
-                >
-                  {problem.acRate != null
-                    ? `${problem.acRate.toFixed(1)}%`
-                    : "—"}
-                </span>
-                <span
-                  className={`difficulty-badge ${problem.difficulty.toLowerCase()}`}
-                >
-                  {problem.difficulty}
-                </span>
-                <span className={`lc-row-status is-${currentStatus}`}>
-                  {statusLabelFor(currentStatus, connected)}
-                </span>
-                <span className="lc-row-open" aria-hidden="true">
-                  <Icon name="chevron" size={14} />
-                </span>
-              </button>
+                />
+              </div>
             );
           })}
           {pageData && !pageData.problems.length && !loading && (
@@ -679,6 +721,21 @@ export function LeetCodePage({
           )}
         </div>
       </section>
+      {solutionTarget && (
+        <SolutionNotesModal
+          topic={{ title: solutionTarget.title }}
+          notes={collectArchivedSolutionNotes(
+            archivedNotes,
+            solutionTarget.keys,
+          )}
+          onDelete={
+            onDeleteArchivedNote
+              ? (note) => onDeleteArchivedNote(note.topicId, note.id)
+              : undefined
+          }
+          onClose={() => setSolutionTarget(null)}
+        />
+      )}
     </main>
   );
 }

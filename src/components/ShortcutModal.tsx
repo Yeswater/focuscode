@@ -21,7 +21,7 @@ export function ShortcutModal({ onClose }: ShortcutModalProps) {
   const mod = isMac ? "⌘" : "Ctrl";
   const alt = isMac ? "⌥" : "Alt";
   const enter = isMac ? "↵" : "Enter";
-  const agentPanelCombo = isMac ? ["⌃", "⌘", "B"] : ["Ctrl", "Alt", "B"];
+  const agentPageCombo = isMac ? ["⌃", "⌘", "B"] : ["Ctrl", "Alt", "B"];
   const trainingPanelCombo = isMac ? ["⌃", "⌘", "T"] : ["Ctrl", "Alt", "T"];
 
   const groups: ShortcutGroup[] = [
@@ -30,8 +30,10 @@ export function ShortcutModal({ onClose }: ShortcutModalProps) {
       items: [
         { label: "后退", combos: [[mod, "["]] },
         { label: "前进", combos: [[mod, "]"]] },
+        { label: "打开最近页面", combos: [[mod, "E"]] },
         { label: "展开 / 收起左侧导航文字", combos: [[mod, "B"]] },
-        { label: "展开 / 收起右侧 AI 教练", combos: [agentPanelCombo] },
+        { label: "打开 / 返回 Agent 页", combos: [agentPageCombo] },
+        { label: "新建 Agent 页面", combos: [[mod, "N"]] },
       ],
     },
     {

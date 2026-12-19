@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { NowCoderAccount } from "../lib/nowcoder-account";
 import {
   numberCodec,
@@ -40,6 +40,7 @@ type NowCoderWorkspaceProps = {
   account: NowCoderAccount;
   loginBusy: boolean;
   accountRestoreBusy: boolean;
+  active?: boolean;
   onBack: () => void;
   onLogin: () => void;
   onRestore: () => void;
@@ -117,12 +118,17 @@ export function NowCoderWorkspace({
   account,
   loginBusy,
   accountRestoreBusy,
+  active = true,
   onBack,
   onLogin,
   onRestore,
   onCancelLogin,
   onSubmission,
 }: NowCoderWorkspaceProps) {
+  const editorId = useId();
+  const testInputId = useId();
+  const testOutputId = useId();
+  const consoleId = useId();
   const accountScope = account.connected
     ? String(account.userId ?? account.username ?? "connected")
     : "anonymous";
@@ -245,6 +251,7 @@ export function NowCoderWorkspace({
   }, [account.connected, detail, detailKey, favoriteKey]);
 
   useEffect(() => {
+    if (!active) return;
     function handleShortcut(event: KeyboardEvent) {
       if (
         event.defaultPrevented ||
@@ -267,9 +274,9 @@ export function NowCoderWorkspace({
         targetElement instanceof Element &&
         Boolean(targetElement.closest(".nc-workbench"));
       const editorFocused =
-        document.activeElement?.id === "nc-code-editor" ||
-        document.activeElement?.id === "nc-test-input" ||
-        document.activeElement?.id === "nc-test-output";
+        document.activeElement?.id === editorId ||
+        document.activeElement?.id === testInputId ||
+        document.activeElement?.id === testOutputId;
       if (!insideWorkbench && !editorFocused) return;
       if (
         event.code === "Equal" ||
@@ -301,10 +308,10 @@ export function NowCoderWorkspace({
     }
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, []);
+  }, [active]);
 
   useEffect(() => {
-    if (!historyOpen) return;
+    if (!historyOpen || !active) return;
     function handleEscape(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
       event.preventDefault();
@@ -312,7 +319,7 @@ export function NowCoderWorkspace({
     }
     window.addEventListener("keydown", handleEscape);
     return () => window.removeEventListener("keydown", handleEscape);
-  }, [historyOpen]);
+  }, [active, historyOpen]);
 
   async function execute(mode: "run" | "submit") {
     if (!detail || requestLockRef.current) return;
@@ -885,7 +892,7 @@ export function NowCoderWorkspace({
           {detail ? (
             isJava && selectedLanguage ? (
               <JavaEditor
-                id="nc-code-editor"
+                id={editorId}
                 value={code}
                 onChange={setCode}
                 onRun={() => void execute("run")}
@@ -895,7 +902,7 @@ export function NowCoderWorkspace({
               />
             ) : (
               <textarea
-                id="nc-code-editor"
+                id={editorId}
                 className="lc-plain-editor nc-plain-editor"
                 value={code}
                 onChange={(event) => setCode(event.target.value)}
@@ -924,12 +931,12 @@ export function NowCoderWorkspace({
           )}
 
           <div className="lc-testcase-row nc-selftest-row">
-            <label htmlFor="nc-test-input">
+            <label htmlFor={testInputId}>
               自测输入
               <small>来自样例，可修改</small>
             </label>
             <textarea
-              id="nc-test-input"
+              id={testInputId}
               value={testInput}
               onChange={(event) => setTestInput(event.target.value)}
               rows={2}
@@ -937,7 +944,7 @@ export function NowCoderWorkspace({
               placeholder="输入数据"
             />
             <textarea
-              id="nc-test-output"
+              id={testOutputId}
               value={testOutput}
               onChange={(event) => setTestOutput(event.target.value)}
               rows={2}
@@ -1001,7 +1008,7 @@ export function NowCoderWorkspace({
                 type="button"
                 onClick={() => setConsoleOpen((current) => !current)}
                 aria-expanded={consoleOpen}
-                aria-controls="nc-console-body"
+                aria-controls={consoleId}
                 title={
                   consoleOpen
                     ? "收起运行结果 (⌘J)"
@@ -1037,7 +1044,7 @@ export function NowCoderWorkspace({
             </header>
             <div
               className="console-body"
-              id="nc-console-body"
+              id={consoleId}
               hidden={!consoleOpen}
             >
               {judge ? (

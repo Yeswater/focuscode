@@ -16,6 +16,7 @@ export type CommandAction =
   | { type: "open-leetcode"; target: LeetCodeTarget }
   | { type: "open-settings" }
   | { type: "open-shortcuts" }
+  | { type: "new-agent" }
   | { type: "toggle-sidebar" };
 
 export type CommandGroup = "recent" | "page" | "action" | "topic" | "pattern";
@@ -151,9 +152,27 @@ const pageEntries: CommandEntry[] = [
     icon: "library",
     action: { type: "navigate", view: "library" },
   },
+  {
+    id: "page:agent",
+    group: "page",
+    title: "Agent",
+    subtitle: "按工作区管理对话并结合当前页面上下文",
+    keywords: ["agent", "ai", "对话", "chat", "助手", "工作区", "会话"],
+    icon: "spark",
+    action: { type: "navigate", view: "agent" },
+  },
 ];
 
 const actionEntries: CommandEntry[] = [
+  {
+    id: "action:new-agent",
+    group: "action",
+    title: "新建 Agent 页面",
+    subtitle: "在新标签页打开一个空白 Agent 对话",
+    keywords: ["new agent", "新建", "新对话", "agent", "cmd n", "⌘n"],
+    icon: "spark",
+    action: { type: "new-agent" },
+  },
   {
     id: "action:settings",
     group: "action",

@@ -7,6 +7,44 @@ import type {
 export const MAX_ARCHIVED_NOTES_PER_TOPIC = 50;
 export const MAX_ARCHIVED_NOTE_CHARS = 40_000;
 
+export type SolutionNoteKeysInput = {
+  topicId?: string | null;
+  leetcodeSlug?: string | null;
+  nowcoderUuid?: string | null;
+};
+
+export function solutionNoteStorageKeys({
+  topicId,
+  leetcodeSlug,
+  nowcoderUuid,
+}: SolutionNoteKeysInput): string[] {
+  const keys: string[] = [];
+  const add = (value?: string | null) => {
+    const key = value?.trim();
+    if (key && !keys.includes(key)) keys.push(key);
+  };
+  add(topicId);
+  if (leetcodeSlug?.trim()) add(`remote:${leetcodeSlug.trim()}`);
+  if (nowcoderUuid?.trim()) add(`nowcoder:${nowcoderUuid.trim()}`);
+  return keys;
+}
+
+export function collectArchivedSolutionNotes(
+  current: Record<string, ArchivedSolutionNote[]>,
+  keys: Iterable<string>,
+): ArchivedSolutionNote[] {
+  const seen = new Set<string>();
+  const notes: ArchivedSolutionNote[] = [];
+  for (const key of keys) {
+    for (const note of current[key] ?? []) {
+      if (seen.has(note.id)) continue;
+      seen.add(note.id);
+      notes.push(note.topicId === key ? note : { ...note, topicId: key });
+    }
+  }
+  return notes.sort((left, right) => right.createdAt - left.createdAt);
+}
+
 function normalizeDiagrams(value: unknown): ArchivedSolutionDiagram[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {

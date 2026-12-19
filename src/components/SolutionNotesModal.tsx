@@ -5,9 +5,9 @@ import { DrawioDiagram } from "./DrawioDiagram";
 import { Icon } from "./Icon";
 
 type SolutionNotesModalProps = {
-  topic: Topic;
+  topic: Pick<Topic, "title">;
   notes: ArchivedSolutionNote[];
-  onDelete?: (noteId: string) => void;
+  onDelete?: (note: ArchivedSolutionNote) => void;
   onClose: () => void;
 };
 
@@ -58,10 +58,10 @@ export function SolutionNotesModal({
       >
         <header className="solution-notes-head">
           <div>
-            <span className="eyebrow">解法笔记 · 来自 AI 会话归档</span>
+            <span className="eyebrow">解法笔记 · 来自 Agent 会话归档</span>
             <h2 id="solution-notes-title">{topic.title}</h2>
             <p>
-              在右侧 AI 教练对话中点击回答下方的“归档到题目”，解法笔记与图示会保存在这道题下。
+              在 Agent 对话中点击回答下方的“归档到题目”，解法笔记与图示会保存在这道题下。
             </p>
           </div>
           <button
@@ -82,7 +82,7 @@ export function SolutionNotesModal({
               </div>
               <strong>还没有归档的解法笔记</strong>
               <p>
-                向 AI 教练提问“生成图文题解”或让它讲解完整思路，然后在回答下方点击“归档到题目”。
+                向 Agent 提问“生成图文题解”或让它讲解完整思路，然后在回答下方点击“归档到题目”。
               </p>
             </div>
           ) : (
@@ -106,12 +106,17 @@ export function SolutionNotesModal({
                       }`}
                       onClick={() => {
                         if (confirmId === note.id) {
-                          onDelete(note.id);
+                          onDelete(note);
                           setConfirmId(null);
                         } else {
                           setConfirmId(note.id);
                         }
                       }}
+                      aria-label={
+                        confirmId === note.id
+                          ? "确认删除题解笔记"
+                          : "删除题解笔记"
+                      }
                       title={
                         confirmId === note.id
                           ? "再次点击确认删除"

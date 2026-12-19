@@ -117,7 +117,7 @@ export function VisualTutorialModal({
             <div className="visual-source-note">
               <Icon name="shield" size={16} />
               <p>
-                下载的 `.drawio` 可在本地 draw.io 画布中直接打开、拖拽编辑，也可用右侧 AI 教练生成新的图文题解。
+                下载的 `.drawio` 可在本地 draw.io 画布中直接打开、拖拽编辑，也可用 Agent 生成新的图文题解。
               </p>
             </div>
           </aside>
