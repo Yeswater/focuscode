@@ -48,8 +48,9 @@ LeetCode CN 的 `problemsetQuestionList.questions.topicTags` 返回类型是 `Co
 | --- | --- | --- |
 | 桌面凭据 | `src-tauri/src/leetcode.rs` + 系统 Keychain | 官方 WebView 登录，读取 `LEETCODE_SESSION`、`csrftoken`，写入系统凭据库 |
 | GraphQL 代理 | `leetcode_graphql(query, variables, endpoint)` | 主网关 `/graphql/` 与第二网关 `/graphql/noj-go/`；仅允许这两个固定地址，有会话时自动携带 Cookie 与 `x-csrftoken`，无会话时匿名请求 |
-| REST 代理 | `leetcode_rest(pathname, method, body)` | 仅允许 `https://leetcode.cn` 的 GET / POST |
-| 浏览器预览 | `server/platform.ts` | 同样的 TS 客户端，经本地 `127.0.0.1:8787` 代理；`/api/leetcode/graphql` 与 `/api/leetcode/rest` 支持公开只读查询 |
+| REST 代理 | `leetcode_rest(pathname, method, body)` | 仅允许 `https://leetcode.cn` 的提交/运行与判题轮询白名单路径及 GET / POST |
+| 共享认证服务 | `src-tauri/src/auth.rs` | 独占系统凭据库，桌面命令与 Web 本机代理统一委托；内部入口使用安装级随机令牌与 Host/Origin 校验 |
+| 浏览器预览 | `server/platform.ts` | 仅接受明确本地 Origin，并要求安装令牌引导的内存会话与 CSRF Header；经认证服务执行 GraphQL/固定 REST，桌面端未启动时仅保留匿名只读查询 |
 | 已接功能 | `src/lib/leetcode-client.ts` | 登录态、全量分页题单、每日一题、进度统计与日历、打卡、题面详情与 Java 模板、运行/提交/判题轮询、默认收藏夹增删 |
 
 **接入新接口的关键前提**：CN 还有第二个 GraphQL 网关 `https://leetcode.cn/graphql/noj-go/`。个人统计类查询（日历、语言分布、竞赛）只在 `noj-go` 可用；当前 Rust 命令只会打主网关，接入时需要给 `leetcode_graphql` 增加受限的 `endpoint` 参数（只允许这两个固定地址，不能接受任意 URL）。

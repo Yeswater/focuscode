@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import type {
   AppSnapshot,
   Confidence,
@@ -6,15 +12,24 @@ import type {
   Hot200Status,
   LearningProfile,
   TrainingSession,
+  VideoAsset,
 } from "../types";
 import {
-  createTopicProgress,
-  getNextReviewAt,
-  getStreak,
-} from "./training";
-import { invokeNative, isTauriRuntime } from "./runtime";
+  clearArea,
+  loadDocument,
+  loadLegacySnapshot,
+  resetLearningRecovery,
+  retryPendingPersistence,
+  saveDocument,
+  subscribePersistenceIssues,
+} from "./persistence";
+import { createTopicProgress, getNextReviewAt, getStreak } from "./training";
 
-const key = "focuscode.snapshot.v1";
+const LEARNING_DOCUMENT = "snapshot";
+const GENERATED_DOCUMENT = "generated";
+
+export type DurableSnapshot = Omit<AppSnapshot, "studies" | "videos">;
+export type GeneratedCache = Pick<AppSnapshot, "studies" | "videos">;
 
 const defaultProfile: LearningProfile = {
   targetDays: 14,
@@ -24,14 +39,12 @@ const defaultProfile: LearningProfile = {
   createdAt: Date.now(),
 };
 
-function createInitialSnapshot(): AppSnapshot {
+export function createInitialDurableSnapshot(): DurableSnapshot {
   return {
     submissions: [],
     solvedIds: [],
     bookmarks: [],
     notes: {},
-    studies: {},
-    videos: {},
     failedReviewIds: [],
     totalFocusSeconds: 0,
     streakDays: 0,
@@ -40,6 +53,10 @@ function createInitialSnapshot(): AppSnapshot {
     profile: { ...defaultProfile, focusPatterns: [...defaultProfile.focusPatterns] },
     hot200Progress: {},
   };
+}
+
+function createEmptyGeneratedCache(): GeneratedCache {
+  return { studies: {}, videos: {} };
 }
 
 function normalizeProfile(value: Partial<LearningProfile> | undefined) {
@@ -68,8 +85,10 @@ function normalizeProfile(value: Partial<LearningProfile> | undefined) {
   } satisfies LearningProfile;
 }
 
-function normalizeSnapshot(parsed: Partial<AppSnapshot>): AppSnapshot {
-  const initial = createInitialSnapshot();
+export function normalizeDurableSnapshot(
+  parsed: Partial<AppSnapshot>,
+): DurableSnapshot {
+  const initial = createInitialDurableSnapshot();
   const solvedIds = Array.isArray(parsed.solvedIds) ? parsed.solvedIds : [];
   const failedReviewIds = Array.isArray(parsed.failedReviewIds)
     ? parsed.failedReviewIds
@@ -104,13 +123,10 @@ function normalizeSnapshot(parsed: Partial<AppSnapshot>): AppSnapshot {
 
   return {
     ...initial,
-    ...parsed,
     submissions: Array.isArray(parsed.submissions) ? parsed.submissions : [],
     solvedIds,
     bookmarks: Array.isArray(parsed.bookmarks) ? parsed.bookmarks : [],
     notes: parsed.notes ?? {},
-    studies: parsed.studies ?? {},
-    videos: parsed.videos ?? {},
     failedReviewIds,
     totalFocusSeconds: Number(parsed.totalFocusSeconds) || 0,
     progress,
@@ -120,52 +136,285 @@ function normalizeSnapshot(parsed: Partial<AppSnapshot>): AppSnapshot {
   };
 }
 
-function load(): AppSnapshot {
-  const initial = createInitialSnapshot();
-  try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return initial;
-    return normalizeSnapshot(JSON.parse(raw) as Partial<AppSnapshot>);
-  } catch {
-    return initial;
+export function normalizeGeneratedCache(value: unknown): GeneratedCache {
+  if (!value || typeof value !== "object") return createEmptyGeneratedCache();
+  const parsed = value as Partial<GeneratedCache>;
+  return {
+    studies:
+      parsed.studies && typeof parsed.studies === "object"
+        ? parsed.studies
+        : {},
+    videos:
+      parsed.videos && typeof parsed.videos === "object"
+        ? parsed.videos
+        : {},
+  };
+}
+
+export function normalizeLegacySnapshot(value: unknown): AppSnapshot {
+  const parsed =
+    value && typeof value === "object" ? (value as Partial<AppSnapshot>) : {};
+  return {
+    ...normalizeDurableSnapshot(parsed),
+    ...normalizeGeneratedCache(parsed),
+  };
+}
+
+export function splitSnapshot(snapshot: AppSnapshot): {
+  learning: DurableSnapshot;
+  generated: GeneratedCache;
+} {
+  const { studies, videos, ...learning } = snapshot;
+  return {
+    learning: normalizeDurableSnapshot(learning),
+    generated: normalizeGeneratedCache({ studies, videos }),
+  };
+}
+
+function errorMessage(error: unknown) {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export type StorageState = {
+  loading: boolean;
+  saving: boolean;
+  error: string | null;
+  notice: string | null;
+  recoveryRequired: boolean;
+  retry: () => Promise<void>;
+  resetRecovery: () => Promise<void>;
+  dismissNotice: () => void;
+  clearGeneratedCache: () => Promise<void>;
+  generatedAssetCount: number;
+};
+
+export async function loadStoredAppData(): Promise<{
+  learning: DurableSnapshot;
+  generated: GeneratedCache;
+  messages: string[];
+}> {
+  const learningResult = await loadDocument("learning", LEARNING_DOCUMENT);
+  let learning: DurableSnapshot;
+  let generated: GeneratedCache;
+  let migratedLegacy = false;
+  const messages: string[] = [];
+
+  const legacy =
+    learningResult.value === null ? await loadLegacySnapshot() : null;
+  if (learningResult.value !== null) {
+    learning = normalizeDurableSnapshot(
+      learningResult.value as Partial<AppSnapshot>,
+    );
+    const generatedResult = await loadDocument("cache", GENERATED_DOCUMENT);
+    generated = normalizeGeneratedCache(generatedResult.value);
+    if (learningResult.recovered && learningResult.message) {
+      messages.push(learningResult.message);
+    }
+    if (generatedResult.recovered && generatedResult.message) {
+      messages.push(generatedResult.message);
+    }
+  } else if (legacy !== null) {
+    const split = splitSnapshot(normalizeLegacySnapshot(legacy));
+    learning = split.learning;
+    generated = split.generated;
+    await saveDocument("cache", GENERATED_DOCUMENT, generated);
+    await saveDocument("learning", LEARNING_DOCUMENT, learning);
+    migratedLegacy = true;
+    messages.push("已迁移旧版学习记录，原文件仍保留作为备份。");
+  } else {
+    learning = createInitialDurableSnapshot();
+    const generatedResult = await loadDocument("cache", GENERATED_DOCUMENT);
+    generated = normalizeGeneratedCache(generatedResult.value);
+    if (generatedResult.recovered && generatedResult.message) {
+      messages.push(generatedResult.message);
+    }
   }
+
+  if (migratedLegacy && learningResult.recovered && learningResult.message) {
+    messages.push(learningResult.message);
+  }
+  return { learning, generated, messages };
 }
 
 export function useSnapshot() {
-  const native = isTauriRuntime();
-  const [snapshot, setSnapshot] = useState<AppSnapshot>(() => load());
-  const [hydrated, setHydrated] = useState(!native);
+  const [data, setData] = useState<{
+    learning: DurableSnapshot;
+    generated: GeneratedCache;
+  }>(() => ({
+    learning: createInitialDurableSnapshot(),
+    generated: createEmptyGeneratedCache(),
+  }));
+  const [hydrated, setHydrated] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [recoveryRequired, setRecoveryRequired] = useState(false);
+  const [pendingWrites, setPendingWrites] = useState(0);
+  const savedLearningRef = useRef<DurableSnapshot | null>(null);
+  const savedGeneratedRef = useRef<GeneratedCache | null>(null);
+  const latestLearningRef = useRef(data.learning);
+  const latestGeneratedRef = useRef(data.generated);
+  latestLearningRef.current = data.learning;
+  latestGeneratedRef.current = data.generated;
 
-  useEffect(() => {
-    if (!native) return;
-    let cancelled = false;
-    void invokeNative<Partial<AppSnapshot> | null>("load_snapshot")
-      .then((parsed) => {
-        if (!cancelled && parsed) setSnapshot(normalizeSnapshot(parsed));
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (!cancelled) setHydrated(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [native]);
+  const beginWrite = useCallback(() => {
+    setPendingWrites((count) => count + 1);
+  }, []);
+  const endWrite = useCallback(() => {
+    setPendingWrites((count) => Math.max(0, count - 1));
+  }, []);
 
-  useEffect(() => {
-    if (!hydrated) return;
-    if (native) {
-      void invokeNative("save_snapshot", { snapshot }).catch(() => undefined);
-    } else {
-      localStorage.setItem(key, JSON.stringify(snapshot));
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    setRecoveryRequired(false);
+    try {
+      const { learning, generated, messages } = await loadStoredAppData();
+      savedLearningRef.current = learning;
+      savedGeneratedRef.current = generated;
+      setData({ learning, generated });
+      setNotice(messages.length ? messages.join(" ") : null);
+      setHydrated(true);
+    } catch (reason) {
+      const message = errorMessage(reason);
+      setError(message);
+      setRecoveryRequired(
+        /损坏|恢复确认|可用备份|旧版学习记录/.test(message),
+      );
+      setHydrated(false);
+    } finally {
+      setLoading(false);
     }
-  }, [hydrated, native, snapshot]);
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  useEffect(
+    () =>
+      subscribePersistenceIssues((message) => {
+        setError(`本地偏好或草稿保存失败：${message}`);
+      }),
+    [],
+  );
+
+  useEffect(() => {
+    if (!hydrated || savedLearningRef.current === data.learning) return;
+    const target = data.learning;
+    beginWrite();
+    void saveDocument("learning", LEARNING_DOCUMENT, target)
+      .then(() => {
+        if (latestLearningRef.current === target) {
+          savedLearningRef.current = target;
+          setError(null);
+        }
+      })
+      .catch((reason) => {
+        if (latestLearningRef.current === target) {
+          setError(`学习记录保存失败：${errorMessage(reason)}`);
+        }
+      })
+      .finally(endWrite);
+  }, [beginWrite, data.learning, endWrite, hydrated]);
+
+  useEffect(() => {
+    if (!hydrated || savedGeneratedRef.current === data.generated) return;
+    const target = data.generated;
+    beginWrite();
+    void saveDocument("cache", GENERATED_DOCUMENT, target)
+      .then(() => {
+        if (latestGeneratedRef.current === target) {
+          savedGeneratedRef.current = target;
+        }
+      })
+      .catch((reason) => {
+        if (latestGeneratedRef.current === target) {
+          setError(`生成缓存保存失败：${errorMessage(reason)}`);
+        }
+      })
+      .finally(endWrite);
+  }, [beginWrite, data.generated, endWrite, hydrated]);
+
+  const retry = useCallback(async () => {
+    if (!hydrated) {
+      await load();
+      return;
+    }
+    setError(null);
+    try {
+      const learning = latestLearningRef.current;
+      const generated = latestGeneratedRef.current;
+      beginWrite();
+      await saveDocument("learning", LEARNING_DOCUMENT, learning);
+      savedLearningRef.current = learning;
+      await saveDocument("cache", GENERATED_DOCUMENT, generated);
+      savedGeneratedRef.current = generated;
+      await retryPendingPersistence();
+      setNotice("本地数据已重新保存。");
+    } catch (reason) {
+      setError(`重试保存失败：${errorMessage(reason)}`);
+    } finally {
+      endWrite();
+    }
+  }, [beginWrite, endWrite, hydrated, load]);
+
+  const resetRecovery = useCallback(async () => {
+    setLoading(true);
+    try {
+      try {
+        const keys: string[] = [];
+        for (let index = 0; index < window.localStorage.length; index += 1) {
+          const key = window.localStorage.key(index);
+          if (key?.startsWith("focuscode.")) keys.push(key);
+        }
+        for (const key of keys) window.localStorage.removeItem(key);
+      } catch {
+        // Legacy browser keys are best-effort; the durable store is reset below.
+      }
+      await resetLearningRecovery();
+      savedLearningRef.current = null;
+      savedGeneratedRef.current = null;
+      await load();
+      window.location.reload();
+    } catch (reason) {
+      setError(`重置学习数据失败：${errorMessage(reason)}`);
+      setLoading(false);
+    }
+  }, [load]);
+
+  const clearGeneratedCache = useCallback(async () => {
+    try {
+      await clearArea("cache");
+      const empty = createEmptyGeneratedCache();
+      savedGeneratedRef.current = empty;
+      setData((current) => ({ ...current, generated: empty }));
+      setNotice("生成缓存已清理，学习记录未受影响。");
+    } catch (reason) {
+      setError(`清理生成缓存失败：${errorMessage(reason)}`);
+    }
+  }, []);
+
+  const dismissNotice = useCallback(() => setNotice(null), []);
+
+  const snapshot = useMemo<AppSnapshot>(
+    () => ({ ...data.learning, ...data.generated }),
+    [data],
+  );
+
+  const updateLearning = useCallback(
+    (update: (current: DurableSnapshot) => DurableSnapshot) => {
+      setData((current) => ({
+        ...current,
+        learning: update(current.learning),
+      }));
+    },
+    [],
+  );
 
   const recordSubmission = useCallback(
-    (
-      input: Omit<AppSnapshot["submissions"][number], "id" | "createdAt">,
-    ) => {
-      setSnapshot((current) => {
+    (input: Omit<AppSnapshot["submissions"][number], "id" | "createdAt">) => {
+      updateLearning((current) => {
         const now = Date.now();
         const previous =
           current.progress[input.topicId] ?? createTopicProgress();
@@ -182,7 +431,7 @@ export function useSnapshot() {
           lastPassedAt: input.passed ? now : previous.lastPassedAt,
           nextReviewAt: input.passed ? now + 24 * 60 * 60 * 1000 : now,
         };
-        const next: AppSnapshot = {
+        const next: DurableSnapshot = {
           ...current,
           submissions: [
             { ...input, id: crypto.randomUUID(), createdAt: now },
@@ -201,70 +450,88 @@ export function useSnapshot() {
         return { ...next, streakDays: getStreak(next, now) };
       });
     },
-    [],
+    [updateLearning],
   );
 
-  const toggleBookmark = useCallback((topicId: string) => {
-    setSnapshot((current) => ({
-      ...current,
-      bookmarks: current.bookmarks.includes(topicId)
-        ? current.bookmarks.filter((id) => id !== topicId)
-        : [...current.bookmarks, topicId],
-    }));
-  }, []);
+  const toggleBookmark = useCallback(
+    (topicId: string) => {
+      updateLearning((current) => ({
+        ...current,
+        bookmarks: current.bookmarks.includes(topicId)
+          ? current.bookmarks.filter((id) => id !== topicId)
+          : [...current.bookmarks, topicId],
+      }));
+    },
+    [updateLearning],
+  );
 
-  const saveNote = useCallback((topicId: string, note: string) => {
-    setSnapshot((current) => ({
-      ...current,
-      notes: { ...current.notes, [topicId]: note },
-    }));
-  }, []);
+  const saveNote = useCallback(
+    (topicId: string, note: string) => {
+      updateLearning((current) => ({
+        ...current,
+        notes: { ...current.notes, [topicId]: note },
+      }));
+    },
+    [updateLearning],
+  );
 
   const saveStudy = useCallback((study: GeneratedStudy) => {
-    setSnapshot((current) => ({
+    setData((current) => ({
       ...current,
-      studies: { ...current.studies, [study.topicId]: study },
+      generated: {
+        ...current.generated,
+        studies: { ...current.generated.studies, [study.topicId]: study },
+      },
     }));
   }, []);
 
-  const saveVideo = useCallback((video: AppSnapshot["videos"][string]) => {
-    setSnapshot((current) => ({
+  const saveVideo = useCallback((video: VideoAsset) => {
+    setData((current) => ({
       ...current,
-      videos: { ...current.videos, [video.topicId]: video },
+      generated: {
+        ...current.generated,
+        videos: { ...current.generated.videos, [video.topicId]: video },
+      },
     }));
   }, []);
 
-  const markReviewed = useCallback((topicId: string) => {
-    setSnapshot((current) => {
-      const now = Date.now();
-      const previous = current.progress[topicId] ?? createTopicProgress();
-      const next: AppSnapshot = {
-        ...current,
-        failedReviewIds: current.failedReviewIds.filter((id) => id !== topicId),
-        solvedIds: Array.from(new Set([...current.solvedIds, topicId])),
-        progress: {
-          ...current.progress,
-          [topicId]: {
-            ...previous,
-            status: "mastered",
-            lastPracticedAt: now,
-            lastPassedAt: previous.lastPassedAt ?? now,
-            nextReviewAt: now + 7 * 24 * 60 * 60 * 1000,
-            confidence: "easy",
-            oralReady: true,
+  const markReviewed = useCallback(
+    (topicId: string) => {
+      updateLearning((current) => {
+        const now = Date.now();
+        const previous = current.progress[topicId] ?? createTopicProgress();
+        const next: DurableSnapshot = {
+          ...current,
+          failedReviewIds: current.failedReviewIds.filter((id) => id !== topicId),
+          solvedIds: Array.from(new Set([...current.solvedIds, topicId])),
+          progress: {
+            ...current.progress,
+            [topicId]: {
+              ...previous,
+              status: "mastered",
+              lastPracticedAt: now,
+              lastPassedAt: previous.lastPassedAt ?? now,
+              nextReviewAt: now + 7 * 24 * 60 * 60 * 1000,
+              confidence: "easy",
+              oralReady: true,
+            },
           },
-        },
-      };
-      return { ...next, streakDays: getStreak(next, now) };
-    });
-  }, []);
+        };
+        return { ...next, streakDays: getStreak(next, now) };
+      });
+    },
+    [updateLearning],
+  );
 
-  const updateProfile = useCallback((profile: Partial<LearningProfile>) => {
-    setSnapshot((current) => ({
-      ...current,
-      profile: normalizeProfile({ ...current.profile, ...profile }),
-    }));
-  }, []);
+  const updateProfile = useCallback(
+    (profile: Partial<LearningProfile>) => {
+      updateLearning((current) => ({
+        ...current,
+        profile: normalizeProfile({ ...current.profile, ...profile }),
+      }));
+    },
+    [updateLearning],
+  );
 
   const completeTraining = useCallback(
     (input: {
@@ -275,7 +542,7 @@ export function useSnapshot() {
       rating: Confidence;
       note?: string;
     }) => {
-      setSnapshot((current) => {
+      updateLearning((current) => {
         const now = Date.now();
         const previous =
           current.progress[input.topicId] ?? createTopicProgress();
@@ -302,7 +569,7 @@ export function useSnapshot() {
           typeof input.note === "string"
             ? { ...current.notes, [input.topicId]: input.note }
             : current.notes;
-        const next: AppSnapshot = {
+        const next: DurableSnapshot = {
           ...current,
           notes,
           sessions: [session, ...current.sessions].slice(0, 200),
@@ -333,12 +600,12 @@ export function useSnapshot() {
         return { ...next, streakDays: getStreak(next, now) };
       });
     },
-    [],
+    [updateLearning],
   );
 
   const setHot200Status = useCallback(
     (questionNumber: number, status: Hot200Status) => {
-      setSnapshot((current) => ({
+      updateLearning((current) => ({
         ...current,
         hot200Progress: {
           ...current.hot200Progress,
@@ -346,11 +613,29 @@ export function useSnapshot() {
         },
       }));
     },
-    [],
+    [updateLearning],
   );
+
+  const generatedAssetCount =
+    Object.keys(data.generated.studies).length +
+    Object.keys(data.generated.videos).length;
+
+  const storage: StorageState = {
+    loading,
+    saving: pendingWrites > 0,
+    error,
+    notice,
+    recoveryRequired,
+    retry,
+    resetRecovery,
+    dismissNotice,
+    clearGeneratedCache,
+    generatedAssetCount,
+  };
 
   return {
     snapshot,
+    storage,
     recordSubmission,
     toggleBookmark,
     saveNote,

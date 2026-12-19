@@ -1,4 +1,5 @@
 import { invokeNative, isTauriRuntime } from "./runtime";
+import { proxyGet, proxyPost } from "./platform";
 
 export type NowCoderAccount = {
   connected: boolean;
@@ -62,9 +63,25 @@ export async function getNowCoderAccount(): Promise<NowCoderAccount> {
     );
     return normalizeAccount(payload);
   }
-  return disconnectedNowCoderAccount(
-    "浏览器预览仅支持匿名浏览；桌面版可登录牛客并同步个人练习数据。",
-  );
+  try {
+    const payload = await proxyGet<{
+      serviceAvailable?: boolean;
+      nowcoder?: Partial<NowCoderAccount>;
+    }>("/api/health");
+    return normalizeAccount(
+      payload.nowcoder ?? {
+        connected: false,
+        message:
+          payload.serviceAvailable === false
+            ? "请先启动 FocusCode 桌面应用，以复用共享登录状态。"
+            : null,
+      },
+    );
+  } catch {
+    return disconnectedNowCoderAccount(
+      "浏览器预览未连接本机代理；启动桌面应用后可复用牛客登录状态。",
+    );
+  }
 }
 
 export async function beginNowCoderLogin() {
@@ -103,9 +120,15 @@ export async function cancelNowCoderLogin() {
 }
 
 export async function logoutNowCoder(): Promise<NowCoderAccount> {
-  if (!isTauriRuntime()) return disconnectedNowCoderAccount();
-  const payload = await invokeNative<Partial<NowCoderAccount>>(
-    "nowcoder_logout",
+  if (isTauriRuntime()) {
+    const payload = await invokeNative<Partial<NowCoderAccount>>(
+      "nowcoder_logout",
+    );
+    return normalizeAccount(payload);
+  }
+  const payload = await proxyPost<{ account?: Partial<NowCoderAccount> }>(
+    "/api/nowcoder/logout",
+    {},
   );
-  return normalizeAccount(payload);
+  return normalizeAccount(payload.account ?? {});
 }

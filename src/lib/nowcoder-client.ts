@@ -1,4 +1,4 @@
-import { proxyGet, proxyGetText } from "./platform";
+import { proxyPost } from "./platform";
 import { invokeNative, isTauriRuntime } from "./runtime";
 
 export type NowCoderTopicKind = "tree" | "list";
@@ -1288,42 +1288,6 @@ export function toNowCoderProblemTarget(
   };
 }
 
-function buildBrowserReadPath(resource: string, params: UnknownRecord): string {
-  switch (resource) {
-    case "topics":
-      return "/api/nowcoder/topics";
-    case "knowledge": {
-      const query = new URLSearchParams({
-        pid: String(params.pid ?? ""),
-      });
-      return `/api/nowcoder/knowledge?${query}`;
-    }
-    case "topic_questions": {
-      const query = new URLSearchParams();
-      for (const [key, value] of Object.entries(params)) {
-        if (value == null || value === "") continue;
-        query.set(key, String(value));
-      }
-      return `/api/nowcoder/topic-questions?${query}`;
-    }
-    case "question_detail": {
-      const query = new URLSearchParams({
-        uuid: String(params.uuid ?? ""),
-      });
-      return `/api/nowcoder/question-detail?${query}`;
-    }
-    case "problem_html": {
-      const query = new URLSearchParams();
-      query.set("uuid", String(params.uuid ?? ""));
-      if (params.tpId != null) query.set("tpId", String(params.tpId));
-      if (params.tqId != null) query.set("tqId", String(params.tqId));
-      return `/api/nowcoder/problem-html?${query}`;
-    }
-    default:
-      throw new Error("浏览器预览仅支持匿名公开题库；个人数据与写入操作请在桌面版使用。");
-  }
-}
-
 async function readNowCoderResource<T>(
   resource: string,
   params: UnknownRecord = {},
@@ -1331,11 +1295,11 @@ async function readNowCoderResource<T>(
   if (isTauriRuntime()) {
     return invokeNative<T>("nowcoder_read", { resource, params });
   }
-  const path = buildBrowserReadPath(resource, params);
-  if (resource === "problem_html") {
-    return (await proxyGetText(path)) as T;
-  }
-  return proxyGet<T>(path);
+  const payload = await proxyPost<{ ok: true; data: T }>(
+    "/api/nowcoder/read",
+    { resource, params },
+  );
+  return payload.data;
 }
 
 export async function fetchNowCoderCatalog(): Promise<NowCoderCatalog> {
@@ -1435,9 +1399,6 @@ export async function fetchNowCoderLatestCode(
   questionId: number,
   acceptedOnly = false,
 ): Promise<NowCoderCodeSnapshot> {
-  if (!isTauriRuntime()) {
-    throw new Error("请在桌面版登录牛客后读取最近代码。");
-  }
   const raw = await readNowCoderResource<unknown>(
     acceptedOnly ? "latest_accept_submission" : "latest_submission",
     { questionId },
@@ -1448,9 +1409,6 @@ export async function fetchNowCoderLatestCode(
 export async function fetchNowCoderSubmissionHistory(
   problemId: number,
 ): Promise<NowCoderSubmissionRecord[]> {
-  if (!isTauriRuntime()) {
-    throw new Error("请在桌面版登录牛客后查看提交记录。");
-  }
   const raw = await readNowCoderResource<unknown>("submission_history", {
     problemId,
   });
@@ -1460,7 +1418,6 @@ export async function fetchNowCoderSubmissionHistory(
 export async function fetchNowCoderFavoriteStatus(
   questionId: number,
 ): Promise<boolean> {
-  if (!isTauriRuntime()) return false;
   const raw = await readNowCoderResource<unknown>("favorite_status", {
     questionId,
   });
@@ -1470,29 +1427,44 @@ export async function fetchNowCoderFavoriteStatus(
 export async function runNowCoderJudge(
   input: NowCoderJudgeInput,
 ): Promise<NowCoderJudgeResult> {
-  if (!isTauriRuntime()) {
-    throw new Error("浏览器预览不支持牛客判题；请在桌面版登录后操作。");
+  if (isTauriRuntime()) {
+    return invokeNative<NowCoderJudgeResult>("nowcoder_judge", {
+      questionId: input.questionId,
+      code: input.code,
+      language: input.language,
+      submitType: input.submitType,
+      selfInput: input.selfInput ?? null,
+      selfOutput: input.selfOutput ?? null,
+    });
   }
-  return invokeNative<NowCoderJudgeResult>("nowcoder_judge", {
-    questionId: input.questionId,
-    code: input.code,
-    language: input.language,
-    submitType: input.submitType,
-    selfInput: input.selfInput ?? null,
-    selfOutput: input.selfOutput ?? null,
-  });
+  const payload = await proxyPost<{ ok: true; data: NowCoderJudgeResult }>(
+    "/api/nowcoder/judge",
+    {
+      questionId: input.questionId,
+      code: input.code,
+      language: input.language,
+      submitType: input.submitType,
+      selfInput: input.selfInput ?? null,
+      selfOutput: input.selfOutput ?? null,
+    },
+  );
+  return payload.data;
 }
 
 export async function setNowCoderFavorite(
   questionId: number,
   follow: boolean,
 ): Promise<boolean> {
-  if (!isTauriRuntime()) {
-    throw new Error("浏览器预览不支持收藏；请在桌面版登录后操作。");
+  if (isTauriRuntime()) {
+    const raw = await invokeNative<{ following?: boolean }>(
+      "nowcoder_set_favorite",
+      { questionId, follow },
+    );
+    return Boolean(raw?.following ?? follow);
   }
-  const raw = await invokeNative<{ following?: boolean }>(
-    "nowcoder_set_favorite",
-    { questionId, follow },
-  );
-  return Boolean(raw?.following ?? follow);
+  const payload = await proxyPost<{
+    ok: true;
+    data: { following?: boolean };
+  }>("/api/nowcoder/favorite", { questionId, follow });
+  return Boolean(payload.data?.following ?? follow);
 }

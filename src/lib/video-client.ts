@@ -9,6 +9,7 @@ import {
   invokeNative,
   isTauriRuntime,
 } from "./runtime";
+import { localProxyFetch } from "./local-proxy";
 
 const PROXY_BASE = "http://127.0.0.1:8787";
 const PANEL_UNITS = 32;
@@ -210,7 +211,7 @@ export async function requestVideoRender(topic: Topic): Promise<VideoAsset> {
   }
   let response: Response;
   try {
-    response = await fetch(`${PROXY_BASE}/api/videos/render`, {
+    response = await localProxyFetch("/api/videos/render", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ topicId: topic.id }),

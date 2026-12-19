@@ -12,11 +12,13 @@ import { PatternsView } from "./components/PatternsView";
 import { PlatformView } from "./components/PlatformView";
 import { Sidebar } from "./components/Sidebar";
 import { ShortcutModal } from "./components/ShortcutModal";
+import { StorageNotice } from "./components/StorageNotice";
 import {
   TrainingWorkspace,
   type TrainingStep,
 } from "./components/TrainingWorkspace";
-import { useSnapshot } from "./lib/storage";
+import { loadStoredAppData, useSnapshot } from "./lib/storage";
+import { preloadArea } from "./lib/persistence";
 import {
   beginLeetCodeLogin,
   cancelLeetCodeLogin,
@@ -37,6 +39,10 @@ import {
   type NowCoderAccount,
 } from "./lib/nowcoder-account";
 import { isTauriRuntime } from "./lib/runtime";
+import {
+  booleanCodec,
+  usePersistentValue,
+} from "./lib/persistent-value";
 import { useLeetCodeSync } from "./lib/use-leetcode-sync";
 import {
   getDueTopics,
@@ -81,14 +87,6 @@ function createInitialLocation(): AppLocation {
     mockActive: false,
     mockDuration: 45,
   };
-}
-
-function initialSidebarCollapsed() {
-  try {
-    return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
-  } catch {
-    return false;
-  }
 }
 
 function sameLocation(left: AppLocation, right: AppLocation) {
@@ -143,8 +141,37 @@ function sameNowCoderTarget(
 }
 
 export default function App() {
+  const [ready, setReady] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void loadStoredAppData()
+      .then(() => preloadArea("learning"))
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  if (!ready) {
+    return (
+      <div className="app-boot-screen" role="status">
+        <span>F</span>
+        <strong>FocusCode</strong>
+        <small>正在准备本地数据...</small>
+      </div>
+    );
+  }
+  return <AppContent />;
+}
+
+function AppContent() {
   const {
     snapshot,
+    storage,
     recordSubmission,
     saveVideo,
     updateProfile,
@@ -157,8 +184,15 @@ export default function App() {
     entries: [location],
     index: 0,
   });
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(
-    initialSidebarCollapsed,
+  const [sidebarCollapsed, setSidebarCollapsed] = usePersistentValue(
+    "learning",
+    `setting:${SIDEBAR_STORAGE_KEY}`,
+    false,
+    booleanCodec(),
+    {
+      legacyLocalStorage: true,
+      legacyKey: SIDEBAR_STORAGE_KEY,
+    },
   );
   const [goalOpen, setGoalOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -547,7 +581,9 @@ export default function App() {
   async function handleLoginNowCoder() {
     setNowCoderLoginMessage(null);
     if (!isTauriRuntime()) {
-      setNowCoderLoginMessage("浏览器预览仅支持匿名浏览，桌面版可登录牛客。");
+      setNowCoderLoginMessage(
+        "请在桌面端完成牛客登录；浏览器会实时复用共享会话。",
+      );
       return;
     }
     stopNowCoderLoginPolling();
@@ -631,18 +667,18 @@ export default function App() {
   }
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        SIDEBAR_STORAGE_KEY,
-        sidebarCollapsed ? "1" : "0",
-      );
-    } catch {}
-  }, [sidebarCollapsed]);
-
-  useEffect(() => {
     void refreshLeetcodeAccount();
     void refreshNowCoderAccount();
+    const refreshOnFocus = () => {
+      if (document.visibilityState !== "visible") return;
+      void refreshLeetcodeAccount();
+      void refreshNowCoderAccount();
+    };
+    window.addEventListener("focus", refreshOnFocus);
+    document.addEventListener("visibilitychange", refreshOnFocus);
     return () => {
+      window.removeEventListener("focus", refreshOnFocus);
+      document.removeEventListener("visibilitychange", refreshOnFocus);
       stopLoginPolling();
       stopNowCoderLoginPolling();
     };
@@ -940,6 +976,7 @@ export default function App() {
           leetcodeLoginMessage={leetcodeLoginMessage}
           nowCoderLoginBusy={nowCoderLoginBusy}
           nowCoderLoginMessage={nowCoderLoginMessage}
+          generatedAssetCount={storage.generatedAssetCount}
           onClose={() => setGoalOpen(false)}
           onSave={updateProfile}
           onRefreshLeetcodeAccount={refreshLeetcodeAccount}
@@ -949,11 +986,13 @@ export default function App() {
           onLoginNowCoder={() => void handleLoginNowCoder()}
           onCancelNowCoderLogin={() => void handleCancelNowCoderLogin()}
           onLogoutNowCoder={() => void handleLogoutNowCoder()}
+          onClearGeneratedCache={storage.clearGeneratedCache}
         />
       )}
       {shortcutsOpen && (
         <ShortcutModal onClose={() => setShortcutsOpen(false)} />
       )}
+      <StorageNotice storage={storage} />
     </div>
   );
 }

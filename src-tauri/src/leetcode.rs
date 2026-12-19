@@ -4,7 +4,7 @@ use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::webview::Cookie;
@@ -100,6 +100,14 @@ fn lock_session_cache() -> Result<std::sync::MutexGuard<'static, Option<SessionC
     session_cache()
         .lock()
         .map_err(|_| "读取 LeetCode 凭据缓存失败。".to_string())
+}
+
+fn operation_lock() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    static OPERATION_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    OPERATION_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .map_err(|_| "LeetCode 认证服务忙，请稍后重试。".to_string())
 }
 
 fn keyring_entry() -> Result<Entry, String> {
@@ -315,6 +323,169 @@ fn cached_account() -> LeetCodeAccount {
     }
 }
 
+fn parse_leetcode_cookie(raw: &str) -> Result<(String, String), String> {
+    if raw.len() > 16_384 {
+        return Err("Cookie 长度超出限制。".into());
+    }
+    let mut session = None;
+    let mut csrf = None;
+    for part in raw.split(|character| character == ';' || character == '\n') {
+        let trimmed = part.trim();
+        let Some((name, value)) = trimmed.split_once('=') else {
+            continue;
+        };
+        match name.trim() {
+            "LEETCODE_SESSION" if !value.trim().is_empty() => {
+                session = Some(value.trim().to_string());
+            }
+            "csrftoken" if !value.trim().is_empty() => {
+                csrf = Some(value.trim().to_string());
+            }
+            _ => {}
+        }
+    }
+    match (session, csrf) {
+        (Some(session), Some(csrf)) => Ok((session, csrf)),
+        _ => Err("Cookie 必须同时包含 csrftoken 和 LEETCODE_SESSION。".into()),
+    }
+}
+
+pub fn service_account() -> Result<LeetCodeAccount, String> {
+    let _guard = operation_lock()?;
+    load_account()
+}
+
+pub fn service_import_cookie(raw: &str) -> Result<LeetCodeAccount, String> {
+    let _guard = operation_lock()?;
+    let (session, csrf) = parse_leetcode_cookie(raw)?;
+    let candidate = StoredSession {
+        session: session.clone(),
+        csrf: csrf.clone(),
+        profile: None,
+    };
+    match check_session(&candidate) {
+        AuthCheck::SignedIn(profile) => {
+            let stored = StoredSession {
+                session,
+                csrf,
+                profile: Some(profile.clone()),
+            };
+            save_session(&stored)?;
+            Ok(LeetCodeAccount::connected(profile, None))
+        }
+        AuthCheck::SignedOut => Err("LeetCode 会话未登录或已过期。".into()),
+        AuthCheck::Unavailable(error) => Err(error),
+    }
+}
+
+pub fn service_logout() -> Result<LeetCodeAccount, String> {
+    let _guard = operation_lock()?;
+    delete_session()?;
+    Ok(LeetCodeAccount::disconnected(None))
+}
+
+pub fn service_graphql(
+    query: &str,
+    variables: Value,
+    endpoint: Option<&str>,
+) -> Result<Value, String> {
+    let _guard = operation_lock()?;
+    if query.len() > 200_000 {
+        return Err("LeetCode 查询内容过长。".into());
+    }
+    if !variables.is_object() {
+        return Err("LeetCode GraphQL 变量必须是对象。".into());
+    }
+    let session = load_session()?;
+    graphql_request(session.as_ref(), query, variables, endpoint)
+}
+
+fn rest_path_allowed(pathname: &str, method: &str) -> bool {
+    if !pathname.starts_with('/')
+        || pathname.starts_with("//")
+        || pathname.contains("://")
+        || pathname.contains('@')
+        || pathname.contains('?')
+        || pathname.contains('#')
+        || pathname.contains("..")
+    {
+        return false;
+    }
+    match method.to_ascii_uppercase().as_str() {
+        "GET" => pathname
+            .strip_prefix("/submissions/detail/")
+            .and_then(|value| value.strip_suffix("/check/"))
+            .map(|id| {
+                !id.is_empty()
+                    && id.len() <= 80
+                    && id.chars().all(|character| {
+                        character.is_ascii_alphanumeric()
+                            || character == '-'
+                            || character == '_'
+                    })
+            })
+            .unwrap_or(false),
+        "POST" => pathname
+            .strip_prefix("/problems/")
+            .and_then(|value| value.split_once('/'))
+            .map(|(slug, action)| {
+                !slug.is_empty()
+                    && slug.len() <= 120
+                    && slug.chars().all(|character| {
+                        character.is_ascii_lowercase()
+                            || character.is_ascii_digit()
+                            || character == '-'
+                    })
+                    && matches!(action, "interpret_solution/" | "submit/")
+            })
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+pub fn service_rest(
+    pathname: &str,
+    method: &str,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    let _guard = operation_lock()?;
+    if !rest_path_allowed(pathname, method) {
+        return Err("该 LeetCode 请求能力不在白名单内。".into());
+    }
+    let session = load_session()?.ok_or_else(|| "尚未登录 LeetCode。".to_string())?;
+    rest_request(&session, pathname, method, body)
+}
+
+pub fn migrate_legacy_file(path: &Path) -> Result<bool, String> {
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(format!("读取旧版 LeetCode 凭据失败：{error}")),
+    };
+    let parsed: Value =
+        serde_json::from_str(&raw).map_err(|_| "旧版 LeetCode 凭据文件格式无效。".to_string())?;
+    let credential = parsed.get("credential").unwrap_or(&parsed);
+    let session = credential
+        .get("session")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let csrf = credential
+        .get("csrf")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    if session.is_empty() || csrf.is_empty() {
+        return Err("旧版 LeetCode 凭据文件缺少会话字段。".into());
+    }
+    let cookie = format!("csrftoken={csrf}; LEETCODE_SESSION={session}");
+    service_import_cookie(&cookie)?;
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("删除已迁移的旧版凭据文件失败：{error}")),
+    }
+    Ok(true)
+}
+
 fn join_error(error: impl std::fmt::Display) -> String {
     format!("后台任务执行失败：{error}")
 }
@@ -395,7 +566,7 @@ fn build_login_window(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
 
 #[tauri::command]
 pub async fn leetcode_account() -> Result<LeetCodeAccount, String> {
-    tauri::async_runtime::spawn_blocking(load_account)
+    tauri::async_runtime::spawn_blocking(service_account)
         .await
         .map_err(join_error)?
 }
@@ -475,7 +646,10 @@ pub async fn leetcode_login_state(app: AppHandle) -> Result<LeetCodeLoginState, 
                 csrf: csrf_value,
                 profile: Some(profile.clone()),
             };
-            tauri::async_runtime::spawn_blocking(move || save_session(&stored))
+            tauri::async_runtime::spawn_blocking(move || {
+                let _guard = operation_lock()?;
+                save_session(&stored)
+            })
                 .await
                 .map_err(join_error)??;
             reset_login_probe();
@@ -510,7 +684,7 @@ pub async fn leetcode_cancel_login(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-async fn clear_login_webview_cookies(app: &AppHandle) -> Result<(), String> {
+pub(crate) async fn clear_login_webview_cookies(app: &AppHandle) -> Result<(), String> {
     let window = match app.get_webview_window(LOGIN_WINDOW_LABEL) {
         Some(window) => window,
         None => {
@@ -551,7 +725,7 @@ async fn clear_login_webview_cookies(app: &AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn leetcode_logout(app: AppHandle) -> Result<LeetCodeAccount, String> {
     reset_login_probe();
-    tauri::async_runtime::spawn_blocking(delete_session)
+    tauri::async_runtime::spawn_blocking(service_logout)
         .await
         .map_err(join_error)??;
     let _ = clear_login_webview_cookies(&app).await;
@@ -669,9 +843,7 @@ pub async fn leetcode_graphql(
     endpoint: Option<String>,
 ) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let session = load_session()?;
-        graphql_request(
-            session.as_ref(),
+        service_graphql(
             &query,
             variables.unwrap_or_else(|| json!({})),
             endpoint.as_deref(),
@@ -687,10 +859,55 @@ pub async fn leetcode_rest(
     method: String,
     body: Option<Value>,
 ) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let session = load_session()?.ok_or_else(|| "尚未登录 LeetCode。".to_string())?;
-        rest_request(&session, &pathname, &method, body)
-    })
-    .await
-    .map_err(join_error)?
+    tauri::async_runtime::spawn_blocking(move || service_rest(&pathname, &method, body))
+        .await
+        .map_err(join_error)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_leetcode_cookie_pairs_in_any_supported_format() {
+        assert_eq!(
+            parse_leetcode_cookie(
+                "foo=1; csrftoken=csrf-value; LEETCODE_SESSION=session-value"
+            )
+            .unwrap(),
+            ("session-value".into(), "csrf-value".into())
+        );
+        assert_eq!(
+            parse_leetcode_cookie("csrftoken=csrf-value\nLEETCODE_SESSION=session-value")
+                .unwrap(),
+            ("session-value".into(), "csrf-value".into())
+        );
+        assert!(parse_leetcode_cookie("LEETCODE_SESSION=session-only").is_err());
+    }
+
+    #[test]
+    fn rest_whitelist_only_allows_existing_platform_capabilities() {
+        assert!(rest_path_allowed(
+            "/submissions/detail/123_abc/check/",
+            "GET"
+        ));
+        assert!(rest_path_allowed("/problems/two-sum/submit/", "POST"));
+        assert!(rest_path_allowed(
+            "/problems/two-sum/interpret_solution/",
+            "POST"
+        ));
+        assert!(!rest_path_allowed(
+            "/submissions/detail/123_abc/check/",
+            "POST"
+        ));
+        assert!(!rest_path_allowed("https://example.com/graphql/", "GET"));
+        assert!(!rest_path_allowed("//example.com/path", "GET"));
+        assert!(!rest_path_allowed("/problems/../submit/", "POST"));
+        assert!(!rest_path_allowed("/problems/two-sum/submit/extra", "POST"));
+        assert!(!rest_path_allowed("/api/user/delete/", "POST"));
+        assert!(!rest_path_allowed(
+            "/submissions/detail/123?redirect=https://example.com/check/",
+            "GET"
+        ));
+    }
 }

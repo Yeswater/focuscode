@@ -2,6 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { hot200Problems } from "../data/hot200";
 import type { LeetCodeAccount } from "../lib/leetcode-account";
 import {
+  createJsonCodec,
+  usePersistentValue,
+} from "../lib/persistent-value";
+import {
   dailyCheckIn,
   fetchDailyChallenge,
   fetchLeetCodeProblems,
@@ -97,45 +101,42 @@ const defaultPrefs: ListPrefs = {
   skip: 0,
 };
 
-function readListPrefs(): ListPrefs {
-  try {
-    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
-    if (!raw) return defaultPrefs;
-    const parsed = JSON.parse(raw) as Partial<ListPrefs>;
-    return {
-      category:
-        typeof parsed.category === "string" &&
-        CATEGORY_OPTIONS.some((item) => item.value === parsed.category)
-          ? parsed.category
-          : defaultPrefs.category,
-      difficulty:
-        parsed.difficulty === "Easy" ||
-        parsed.difficulty === "Medium" ||
-        parsed.difficulty === "Hard"
-          ? parsed.difficulty
-          : "",
-      status:
-        parsed.status === "TO_DO" ||
-        parsed.status === "ATTEMPTED" ||
-        parsed.status === "SOLVED"
-          ? parsed.status
-          : "",
-      sortKey: SORT_OPTIONS.some((item) => item.key === parsed.sortKey)
-        ? (parsed.sortKey as SortKey)
-        : defaultPrefs.sortKey,
-      search: typeof parsed.search === "string" ? parsed.search : "",
-      skip:
-        typeof parsed.skip === "number" &&
-        Number.isFinite(parsed.skip) &&
-        parsed.skip >= 0 &&
-        parsed.skip % PAGE_SIZE === 0
-          ? parsed.skip
-          : 0,
-    };
-  } catch {
-    return defaultPrefs;
-  }
+function normalizeListPrefs(value: unknown): ListPrefs {
+  const parsed =
+    value && typeof value === "object" ? (value as Partial<ListPrefs>) : {};
+  return {
+    category:
+      typeof parsed.category === "string" &&
+      CATEGORY_OPTIONS.some((item) => item.value === parsed.category)
+        ? parsed.category
+        : defaultPrefs.category,
+    difficulty:
+      parsed.difficulty === "Easy" ||
+      parsed.difficulty === "Medium" ||
+      parsed.difficulty === "Hard"
+        ? parsed.difficulty
+        : "",
+    status:
+      parsed.status === "TO_DO" ||
+      parsed.status === "ATTEMPTED" ||
+      parsed.status === "SOLVED"
+        ? parsed.status
+        : "",
+    sortKey: SORT_OPTIONS.some((item) => item.key === parsed.sortKey)
+      ? (parsed.sortKey as SortKey)
+      : defaultPrefs.sortKey,
+    search: typeof parsed.search === "string" ? parsed.search : "",
+    skip:
+      typeof parsed.skip === "number" &&
+      Number.isFinite(parsed.skip) &&
+      parsed.skip >= 0 &&
+      parsed.skip % PAGE_SIZE === 0
+        ? parsed.skip
+        : 0,
+  };
 }
+
+const listPrefsCodec = createJsonCodec(normalizeListPrefs);
 
 function describeError(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -155,16 +156,39 @@ export function LeetCodePage({
   onOpenProblem,
   onOpenSettings,
 }: LeetCodePageProps) {
-  const [prefs] = useState(readListPrefs);
-  const [search, setSearch] = useState(prefs.search);
-  const [debouncedSearch, setDebouncedSearch] = useState(prefs.search);
-  const [category, setCategory] = useState(prefs.category);
-  const [difficulty, setDifficulty] = useState<DifficultyFilter>(
-    prefs.difficulty,
+  const [prefs, setPrefs] = usePersistentValue(
+    "learning",
+    `setting:${PREFS_STORAGE_KEY}`,
+    defaultPrefs,
+    listPrefsCodec,
+    {
+      debounceMs: 250,
+      legacyLocalStorage: true,
+      legacyKey: PREFS_STORAGE_KEY,
+    },
   );
-  const [status, setStatus] = useState<StatusFilter>(prefs.status);
-  const [sortKey, setSortKey] = useState<SortKey>(prefs.sortKey);
-  const [skip, setSkip] = useState(prefs.skip);
+  function updatePref<K extends keyof ListPrefs>(
+    key: K,
+    next: ListPrefs[K] | ((current: ListPrefs[K]) => ListPrefs[K]),
+  ) {
+    setPrefs((current) => ({
+      ...current,
+      [key]:
+        typeof next === "function"
+          ? (next as (current: ListPrefs[K]) => ListPrefs[K])(current[key])
+          : next,
+    }));
+  }
+  const setSearch = (next: string) => updatePref("search", next);
+  const setCategory = (next: string) => updatePref("category", next);
+  const setDifficulty = (next: DifficultyFilter) =>
+    updatePref("difficulty", next);
+  const setStatus = (next: StatusFilter) => updatePref("status", next);
+  const setSortKey = (next: SortKey) => updatePref("sortKey", next);
+  const setSkip = (next: number | ((current: number) => number)) =>
+    updatePref("skip", next);
+  const [debouncedSearch, setDebouncedSearch] = useState(prefs.search);
+  const { category, difficulty, status, sortKey, skip, search } = prefs;
   const [pageData, setPageData] = useState<LeetCodeProblemPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -193,27 +217,11 @@ export function LeetCodePage({
   }, [debouncedSearch, search]);
 
   useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        PREFS_STORAGE_KEY,
-        JSON.stringify({
-          category,
-          difficulty,
-          status,
-          sortKey,
-          search: debouncedSearch,
-          skip,
-        } satisfies ListPrefs),
-      );
-    } catch {}
-  }, [category, debouncedSearch, difficulty, skip, sortKey, status]);
-
-  useEffect(() => {
     let cancelled = false;
     setLoading(true);
     setError(null);
     const sort = SORT_OPTIONS.find((item) => item.key === sortKey);
-    void fetchLeetCodeProblems(null, {
+    void fetchLeetCodeProblems({
       skip,
       limit: PAGE_SIZE,
       categorySlug: category,
@@ -252,7 +260,7 @@ export function LeetCodePage({
 
   useEffect(() => {
     let cancelled = false;
-    void fetchDailyChallenge(null)
+    void fetchDailyChallenge()
       .then((payload) => {
         if (!cancelled) setDaily(payload);
       })
@@ -275,7 +283,7 @@ export function LeetCodePage({
     setCheckinBusy(true);
     setCheckinMessage(null);
     try {
-      await dailyCheckIn(null);
+      await dailyCheckIn();
       await leetcodeSync.refresh();
     } catch (reason) {
       setCheckinMessage(describeError(reason));

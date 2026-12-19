@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { NowCoderAccount } from "../lib/nowcoder-account";
 import {
+  nullablePositiveIntegerCodec,
+  usePersistentValue,
+} from "../lib/persistent-value";
+import {
   collectNowCoderSectionQuestions,
   fetchNowCoderCatalog,
   fetchNowCoderKnowledge,
@@ -46,17 +50,6 @@ function describeError(error: unknown) {
   return error instanceof Error ? error.message : String(error);
 }
 
-function readSavedTopicId() {
-  try {
-    const raw = window.localStorage.getItem(TOPIC_STORAGE_KEY);
-    if (!raw) return null;
-    const value = Number.parseInt(raw, 10);
-    return Number.isFinite(value) && value > 0 ? value : null;
-  } catch {
-    return null;
-  }
-}
-
 function statusLabel(
   status: NowCoderAcceptStatus,
   connected: boolean,
@@ -85,7 +78,17 @@ export function NowCoderPage({
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [catalogRetryTick, setCatalogRetryTick] = useState(0);
-  const [selectedTopicId, setSelectedTopicId] = useState<number | null>(null);
+  const [selectedTopicId, setSelectedTopicId, selectedTopicSetting] =
+    usePersistentValue<number | null>(
+      "learning",
+      `setting:${TOPIC_STORAGE_KEY}`,
+      null,
+      nullablePositiveIntegerCodec(),
+      {
+        legacyLocalStorage: true,
+        legacyKey: TOPIC_STORAGE_KEY,
+      },
+    );
   const [knowledge, setKnowledge] = useState<NowCoderKnowledge | null>(null);
   const [pageData, setPageData] = useState<NowCoderQuestionPage | null>(null);
   const [search, setSearch] = useState("");
@@ -106,6 +109,7 @@ export function NowCoderPage({
     catalog?.topics.find((topic) => topic.id === selectedTopicId) ?? null;
 
   useEffect(() => {
+    if (!selectedTopicSetting.hydrated) return;
     let cancelled = false;
     setCatalogLoading(true);
     setCatalogError(null);
@@ -116,10 +120,6 @@ export function NowCoderPage({
         setSelectedTopicId((current) => {
           if (current != null && next.topics.some((topic) => topic.id === current)) {
             return current;
-          }
-          const saved = readSavedTopicId();
-          if (saved != null && next.topics.some((topic) => topic.id === saved)) {
-            return saved;
           }
           return next.defaultTopicId ?? next.topics[0]?.id ?? null;
         });
@@ -133,16 +133,7 @@ export function NowCoderPage({
     return () => {
       cancelled = true;
     };
-  }, [catalogRetryTick]);
-
-  useEffect(() => {
-    if (selectedTopicId == null) return;
-    try {
-      window.localStorage.setItem(TOPIC_STORAGE_KEY, String(selectedTopicId));
-    } catch {
-      // Storage may be unavailable in hardened webviews.
-    }
-  }, [selectedTopicId]);
+  }, [catalogRetryTick, selectedTopicSetting.hydrated]);
 
   useEffect(() => {
     const next = search.trim();

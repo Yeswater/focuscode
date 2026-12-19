@@ -1,6 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import type { NowCoderAccount } from "../lib/nowcoder-account";
 import {
+  numberCodec,
+  stringCodec,
+  usePersistentValue,
+} from "../lib/persistent-value";
+import {
   fetchNowCoderFavoriteStatus,
   fetchNowCoderLatestCode,
   fetchNowCoderProblem,
@@ -50,29 +55,8 @@ function clampFontSize(value: number) {
   );
 }
 
-function initialFontSize() {
-  try {
-    const saved = Number(
-      window.localStorage.getItem(EDITOR_FONT_STORAGE_KEY),
-    );
-    return Number.isFinite(saved) && saved > 0
-      ? clampFontSize(saved)
-      : DEFAULT_EDITOR_FONT_SIZE;
-  } catch {
-    return DEFAULT_EDITOR_FONT_SIZE;
-  }
-}
-
 function draftKey(uuid: string) {
   return `${EDITOR_DRAFT_PREFIX}${uuid}`;
-}
-
-function readDraft(uuid: string) {
-  try {
-    return window.localStorage.getItem(draftKey(uuid));
-  } catch {
-    return null;
-  }
 }
 
 function describeError(error: unknown) {
@@ -129,7 +113,19 @@ export function NowCoderWorkspace({
   const [detail, setDetail] = useState<NowCoderProblemDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [code, setCode] = useState("");
+  const storageDraftKey = draftKey(target.uuid);
+  const [code, setCode] = usePersistentValue(
+    "learning",
+    `draft:${storageDraftKey}`,
+    detail?.selectedLanguage?.template || detail?.javaTemplate || "",
+    stringCodec(),
+    {
+      enabled: Boolean(detail),
+      debounceMs: 250,
+      legacyLocalStorage: true,
+      legacyKey: storageDraftKey,
+    },
+  );
   const [languageId, setLanguageId] = useState<number | null>(null);
   const [testInput, setTestInput] = useState("");
   const [testOutput, setTestOutput] = useState("");
@@ -142,7 +138,16 @@ export function NowCoderWorkspace({
     "latest" | "accepted" | null
   >(null);
   const [headerNotice, setHeaderNotice] = useState<string | null>(null);
-  const [editorFontSize, setEditorFontSize] = useState(initialFontSize);
+  const [editorFontSize, setEditorFontSize] = usePersistentValue(
+    "learning",
+    `setting:${EDITOR_FONT_STORAGE_KEY}`,
+    DEFAULT_EDITOR_FONT_SIZE,
+    numberCodec(clampFontSize),
+    {
+      legacyLocalStorage: true,
+      legacyKey: EDITOR_FONT_STORAGE_KEY,
+    },
+  );
   const [editorMaximized, setEditorMaximized] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -181,12 +186,8 @@ export function NowCoderWorkspace({
     void fetchNowCoderProblem(target)
       .then((next) => {
         if (cancelled) return;
-        const draft = readDraft(target.uuid);
-        const starter =
-          next.selectedLanguage?.template || next.javaTemplate || "";
         setDetail(next);
         setLanguageId(next.selectedLanguage?.id ?? null);
-        setCode(draft ?? starter);
         setTestInput(next.samples[0]?.input ?? "");
         setTestOutput(next.samples[0]?.output ?? "");
         setFavorite(Boolean(next.favorite));
@@ -215,26 +216,6 @@ export function NowCoderWorkspace({
       cancelled = true;
     };
   }, [account.connected, detail]);
-
-  useEffect(() => {
-    if (!detail) return;
-    try {
-      window.localStorage.setItem(draftKey(target.uuid), code);
-    } catch {
-      // Local draft persistence is best-effort.
-    }
-  }, [code, detail, target.uuid]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        EDITOR_FONT_STORAGE_KEY,
-        String(editorFontSize),
-      );
-    } catch {
-      // Ignore storage failures.
-    }
-  }, [editorFontSize]);
 
   useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
@@ -457,11 +438,6 @@ export function NowCoderWorkspace({
     setCode(starter);
     setJudge(null);
     setHeaderNotice("已恢复起始模板。");
-    try {
-      window.localStorage.removeItem(draftKey(target.uuid));
-    } catch {
-      // Ignore storage failures.
-    }
   }
 
   function applySample(sample: NowCoderSample) {

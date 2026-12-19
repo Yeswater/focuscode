@@ -15,6 +15,7 @@ type GoalModalProps = {
   leetcodeLoginMessage: string | null;
   nowCoderLoginBusy: boolean;
   nowCoderLoginMessage: string | null;
+  generatedAssetCount: number;
   onClose: () => void;
   onSave: (profile: Partial<LearningProfile>) => void;
   onRefreshLeetcodeAccount: () => Promise<void>;
@@ -24,6 +25,7 @@ type GoalModalProps = {
   onLoginNowCoder: () => void;
   onCancelNowCoderLogin: () => void;
   onLogoutNowCoder: () => void;
+  onClearGeneratedCache: () => Promise<void>;
 };
 
 const levels: Array<{
@@ -44,6 +46,7 @@ export function GoalModal({
   leetcodeLoginMessage,
   nowCoderLoginBusy,
   nowCoderLoginMessage,
+  generatedAssetCount,
   onClose,
   onSave,
   onRefreshLeetcodeAccount,
@@ -53,6 +56,7 @@ export function GoalModal({
   onLoginNowCoder,
   onCancelNowCoderLogin,
   onLogoutNowCoder,
+  onClearGeneratedCache,
 }: GoalModalProps) {
   const [targetDays, setTargetDays] = useState(profile.targetDays);
   const [dailyMinutes, setDailyMinutes] = useState(profile.dailyMinutes);
@@ -61,6 +65,8 @@ export function GoalModal({
   const [cookieInput, setCookieInput] = useState("");
   const [cookieBusy, setCookieBusy] = useState(false);
   const [cookieMessage, setCookieMessage] = useState<string | null>(null);
+  const [confirmClearCache, setConfirmClearCache] = useState(false);
+  const [clearCacheBusy, setClearCacheBusy] = useState(false);
   const desktopLoginAvailable = isTauriRuntime();
   const username = leetcodeAccount.username ?? "LeetCode 用户";
   const avatarInitial = username.trim().charAt(0).toUpperCase() || "L";
@@ -202,7 +208,7 @@ export function GoalModal({
                     <small>
                       {desktopLoginAvailable
                         ? "在官方窗口扫码或短信认证，FocusCode 不接触密码与验证码。"
-                        : "桌面版支持官方窗口扫码或短信认证；浏览器预览可在下方粘贴一次浏览器 Cookie。"}
+                        : "浏览器会实时复用桌面端登录态；也可在下方粘贴一次 Cookie 写入共享安全凭据库。"}
                     </small>
                   </div>
                 </div>
@@ -318,7 +324,7 @@ export function GoalModal({
                       <small>
                         {desktopLoginAvailable
                           ? "在官方窗口扫码或短信认证，FocusCode 不接触密码与验证码。"
-                          : "桌面版支持官方窗口登录；浏览器预览可匿名浏览牛客公开题库。"}
+                          : "浏览器会实时复用桌面端牛客登录态，并可直接使用个人数据、判题与收藏。"}
                       </small>
                     </div>
                   </div>
@@ -441,6 +447,37 @@ export function GoalModal({
               ))}
             </div>
           </fieldset>
+
+          <section className="settings-storage" aria-label="本地存储">
+            <div>
+              <strong>生成内容缓存</strong>
+              <small>
+                自动生成的讲义和视频索引可重新生成；清理不会影响进度、笔记和草稿。
+              </small>
+            </div>
+            <button
+              className="button secondary-button"
+              type="button"
+              disabled={clearCacheBusy}
+              onClick={() => {
+                if (!confirmClearCache) {
+                  setConfirmClearCache(true);
+                  return;
+                }
+                setClearCacheBusy(true);
+                void onClearGeneratedCache().finally(() => {
+                  setClearCacheBusy(false);
+                  setConfirmClearCache(false);
+                });
+              }}
+            >
+              {clearCacheBusy
+                ? "正在清理..."
+                : confirmClearCache
+                  ? "确认清理缓存"
+                  : `清理缓存（${generatedAssetCount}）`}
+            </button>
+          </section>
         </div>
 
         <footer className="modal-foot">

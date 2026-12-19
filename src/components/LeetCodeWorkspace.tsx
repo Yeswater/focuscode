@@ -8,6 +8,11 @@ import {
   type PlatformProblemDetail,
 } from "../lib/leetcode-client";
 import type { LeetCodeAccount } from "../lib/leetcode-account";
+import {
+  numberCodec,
+  stringCodec,
+  usePersistentValue,
+} from "../lib/persistent-value";
 import { pollSubmission } from "../lib/platform";
 import { sanitizeProblemHtml } from "../lib/problem-html";
 import type { LeetCodeTarget, Submission } from "../types";
@@ -42,27 +47,8 @@ function clampFontSize(value: number) {
   );
 }
 
-function initialFontSize() {
-  try {
-    const saved = Number(window.localStorage.getItem(EDITOR_FONT_STORAGE_KEY));
-    return Number.isFinite(saved) && saved > 0
-      ? clampFontSize(saved)
-      : DEFAULT_EDITOR_FONT_SIZE;
-  } catch {
-    return DEFAULT_EDITOR_FONT_SIZE;
-  }
-}
-
 function draftKey(slug: string) {
   return `${EDITOR_DRAFT_PREFIX}${slug}`;
-}
-
-function readDraft(slug: string) {
-  try {
-    return window.localStorage.getItem(draftKey(slug));
-  } catch {
-    return null;
-  }
 }
 
 export function LeetCodeWorkspace({
@@ -76,7 +62,19 @@ export function LeetCodeWorkspace({
   const [detail, setDetail] = useState<PlatformProblemDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [code, setCode] = useState("");
+  const storageDraftKey = draftKey(target.slug);
+  const [code, setCode] = usePersistentValue(
+    "learning",
+    `draft:${storageDraftKey}`,
+    detail?.starterCode ?? "",
+    stringCodec(),
+    {
+      enabled: Boolean(detail),
+      debounceMs: 250,
+      legacyLocalStorage: true,
+      legacyKey: storageDraftKey,
+    },
+  );
   const [testInput, setTestInput] = useState("");
   const [running, setRunning] = useState<"run" | "submit" | null>(null);
   const [judge, setJudge] = useState<JudgeResult | null>(null);
@@ -84,7 +82,16 @@ export function LeetCodeWorkspace({
   const [favorite, setFavorite] = useState(Boolean(target.isFavorite));
   const [favoriteBusy, setFavoriteBusy] = useState(false);
   const [favoriteMessage, setFavoriteMessage] = useState<string | null>(null);
-  const [editorFontSize, setEditorFontSize] = useState(initialFontSize);
+  const [editorFontSize, setEditorFontSize] = usePersistentValue(
+    "learning",
+    `setting:${EDITOR_FONT_STORAGE_KEY}`,
+    DEFAULT_EDITOR_FONT_SIZE,
+    numberCodec(clampFontSize),
+    {
+      legacyLocalStorage: true,
+      legacyKey: EDITOR_FONT_STORAGE_KEY,
+    },
+  );
   const [editorMaximized, setEditorMaximized] = useState(false);
 
   useEffect(() => {
@@ -96,12 +103,10 @@ export function LeetCodeWorkspace({
     setConsoleOpen(false);
     setFavorite(Boolean(target.isFavorite));
     setFavoriteMessage(null);
-    fetchProblemDetail(null, target.slug)
+    fetchProblemDetail(target.slug)
       .then((next) => {
         if (cancelled) return;
-        const draft = readDraft(target.slug);
         setDetail(next);
-        setCode(draft ?? next.starterCode);
         setTestInput(next.sampleInput || next.exampleTestcases || "");
       })
       .catch((error: unknown) => {
@@ -116,22 +121,6 @@ export function LeetCodeWorkspace({
       cancelled = true;
     };
   }, [target.slug, target.isFavorite]);
-
-  useEffect(() => {
-    if (!detail) return;
-    try {
-      window.localStorage.setItem(draftKey(target.slug), code);
-    } catch {}
-  }, [code, detail, target.slug]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        EDITOR_FONT_STORAGE_KEY,
-        String(editorFontSize),
-      );
-    } catch {}
-  }, [editorFontSize]);
 
   useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
@@ -203,7 +192,7 @@ export function LeetCodeWorkspace({
           : "正在提交到 LeetCode，等待判题结果...",
     });
     try {
-      const ticket = await runOnPlatform(null, {
+      const ticket = await runOnPlatform({
         slug: target.slug,
         questionId: detail.questionId,
         code,
@@ -250,13 +239,13 @@ export function LeetCodeWorkspace({
     setFavoriteMessage(null);
     try {
       if (favorite) {
-        const favoriteSlug = await fetchDefaultFavoriteSlug(null);
+        const favoriteSlug = await fetchDefaultFavoriteSlug();
         if (!favoriteSlug) throw new Error("未找到 LeetCode 默认收藏夹。");
-        await removeProblemFromFavorite(null, favoriteSlug, target.slug);
+        await removeProblemFromFavorite(favoriteSlug, target.slug);
         setFavorite(false);
         setFavoriteMessage("已取消收藏");
       } else {
-        await addProblemToDefaultFavorite(null, target.slug);
+        await addProblemToDefaultFavorite(target.slug);
         setFavorite(true);
         setFavoriteMessage("已收藏到 LeetCode 默认收藏夹");
       }
@@ -271,9 +260,6 @@ export function LeetCodeWorkspace({
     if (!detail) return;
     setCode(detail.starterCode);
     setJudge(null);
-    try {
-      window.localStorage.removeItem(draftKey(target.slug));
-    } catch {}
   }
 
   const difficulty = detail?.difficulty ?? target.difficulty ?? "Medium";
