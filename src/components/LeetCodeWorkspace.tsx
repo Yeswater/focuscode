@@ -11,7 +11,6 @@ import {
 } from "../lib/leetcode-client";
 import type { LeetCodeAccount } from "../lib/leetcode-account";
 import {
-  numberCodec,
   stringCodec,
   usePersistentValue,
 } from "../lib/persistent-value";
@@ -22,9 +21,22 @@ import {
 } from "../lib/query-cache";
 import { pollSubmission } from "../lib/platform";
 import { sanitizeProblemHtml } from "../lib/problem-html";
-import type { LeetCodeTarget, Submission } from "../types";
+import { leetcodeProblemId } from "../lib/problem-identity";
+import { problemDraftStorageKey, readLegacyDraft } from "../lib/problem-drafts";
+import { isAiSolutionNote } from "../lib/solution-notes";
+import { useCodeWorkbench } from "../lib/use-code-workbench";
+import type {
+  ArchivedSolutionNote,
+  LeetCodeTarget,
+  Submission,
+  Topic,
+  VideoAsset,
+} from "../types";
+import { EditorChrome, RunConsole } from "./CodeWorkbench";
 import { Icon } from "./Icon";
 import { JavaEditor } from "./JavaEditor";
+import { MaterialsDrawer } from "./MaterialsDrawer";
+import { SolutionNotesModal } from "./SolutionNotesModal";
 
 type LeetCodeWorkspaceProps = {
   target: LeetCodeTarget;
@@ -34,6 +46,14 @@ type LeetCodeWorkspaceProps = {
   onBack: () => void;
   onSubmission: (input: Omit<Submission, "id" | "createdAt">) => void;
   onRefreshSync: () => void | Promise<void>;
+  notes: ArchivedSolutionNote[];
+  localTopic?: Topic;
+  video?: VideoAsset;
+  onSaveVideo: (video: VideoAsset) => void;
+  onSaveReflection: (problemId: string, content: string) => void;
+  onDeleteNote?: (problemId: string, noteId: string) => void;
+  onUpdateNote?: (note: ArchivedSolutionNote) => void;
+  onSwitchToLocal?: () => void;
 };
 
 type JudgeResult = {
@@ -41,23 +61,6 @@ type JudgeResult = {
   passed: boolean | null;
   output: string;
 };
-
-const EDITOR_FONT_STORAGE_KEY = "focuscode.lc.editorFontSize";
-const EDITOR_DRAFT_PREFIX = "focuscode.lc.draft.";
-const DEFAULT_EDITOR_FONT_SIZE = 13;
-const MIN_EDITOR_FONT_SIZE = 11;
-const MAX_EDITOR_FONT_SIZE = 22;
-
-function clampFontSize(value: number) {
-  return Math.min(
-    MAX_EDITOR_FONT_SIZE,
-    Math.max(MIN_EDITOR_FONT_SIZE, Math.round(value)),
-  );
-}
-
-function draftKey(slug: string) {
-  return `${EDITOR_DRAFT_PREFIX}${slug}`;
-}
 
 export function LeetCodeWorkspace({
   target,
@@ -67,10 +70,19 @@ export function LeetCodeWorkspace({
   onBack,
   onSubmission,
   onRefreshSync,
+  notes,
+  localTopic,
+  video,
+  onSaveVideo,
+  onSaveReflection,
+  onDeleteNote,
+  onUpdateNote,
+  onSwitchToLocal,
 }: LeetCodeWorkspaceProps) {
   const editorId = useId();
   const testInputId = useId();
   const consoleId = useId();
+  const problemId = leetcodeProblemId(target.slug);
   const accountScope = leetcodeAccount.connected
     ? leetcodeAccount.userSlug ?? leetcodeAccount.username ?? "connected"
     : "anonymous";
@@ -82,17 +94,22 @@ export function LeetCodeWorkspace({
   const detail = detailQuery.data;
   const loading = detailQuery.loading;
   const loadError = detailQuery.error;
-  const storageDraftKey = draftKey(target.slug);
+  const language = detail?.langSlug ?? "java";
+  const draftStorageKey = problemDraftStorageKey(problemId, language);
+  const initialDraft =
+    (language === "java"
+      ? readLegacyDraft([`focuscode.lc.draft.${target.slug}`])
+      : null) ??
+    detail?.starterCode ??
+    "";
   const [code, setCode] = usePersistentValue(
     "learning",
-    `draft:${storageDraftKey}`,
-    detail?.starterCode ?? "",
+    draftStorageKey,
+    initialDraft,
     stringCodec(),
     {
       enabled: Boolean(detail),
       debounceMs: 250,
-      legacyLocalStorage: true,
-      legacyKey: storageDraftKey,
     },
   );
   const [testInput, setTestInput] = useState(
@@ -104,17 +121,16 @@ export function LeetCodeWorkspace({
   const [favorite, setFavorite] = useState(Boolean(target.isFavorite));
   const [favoriteBusy, setFavoriteBusy] = useState(false);
   const [favoriteMessage, setFavoriteMessage] = useState<string | null>(null);
-  const [editorFontSize, setEditorFontSize] = usePersistentValue(
-    "learning",
-    `setting:${EDITOR_FONT_STORAGE_KEY}`,
-    DEFAULT_EDITOR_FONT_SIZE,
-    numberCodec(clampFontSize),
-    {
-      legacyLocalStorage: true,
-      legacyKey: EDITOR_FONT_STORAGE_KEY,
-    },
-  );
-  const [editorMaximized, setEditorMaximized] = useState(false);
+  const [materialsOpen, setMaterialsOpen] = useState(false);
+  const [solutionsOpen, setSolutionsOpen] = useState(false);
+  const aiSolutionNotes = notes.filter(isAiSolutionNote);
+  const workbench = useCodeWorkbench({
+    active,
+    containerSelector: ".lc-workbench",
+    editorId,
+    inputIds: [testInputId],
+    onToggleConsole: () => setConsoleOpen((current) => !current),
+  });
 
   useEffect(() => {
     if (!detail) return;
@@ -123,64 +139,6 @@ export function LeetCodeWorkspace({
         current || detail.sampleInput || detail.exampleTestcases || "",
     );
   }, [detail]);
-
-  useEffect(() => {
-    if (!active) return;
-    function handleShortcut(event: KeyboardEvent) {
-      if (
-        event.defaultPrevented ||
-        event.altKey ||
-        event.shiftKey ||
-        document.querySelector('[aria-modal="true"]')
-      ) {
-        return;
-      }
-      const modifier = event.metaKey || event.ctrlKey;
-      if (!modifier) return;
-      const key = event.key.toLowerCase();
-      if (event.code === "KeyJ" || key === "j") {
-        event.preventDefault();
-        if (!event.repeat) setConsoleOpen((current) => !current);
-        return;
-      }
-      const targetEl = event.target;
-      const insideWorkbench =
-        targetEl instanceof Element && Boolean(targetEl.closest(".lc-workbench"));
-      const editorFocused =
-        document.activeElement?.id === editorId ||
-        document.activeElement?.id === testInputId;
-      if (!insideWorkbench && !editorFocused) return;
-      if (
-        event.code === "Equal" ||
-        event.code === "NumpadAdd" ||
-        event.key === "=" ||
-        event.key === "+"
-      ) {
-        event.preventDefault();
-        setEditorFontSize((current) => clampFontSize(current + 1));
-        return;
-      }
-      if (
-        event.code === "Minus" ||
-        event.code === "NumpadSubtract" ||
-        event.key === "-"
-      ) {
-        event.preventDefault();
-        setEditorFontSize((current) => clampFontSize(current - 1));
-        return;
-      }
-      if (
-        event.code === "Digit0" ||
-        event.code === "Numpad0" ||
-        event.key === "0"
-      ) {
-        event.preventDefault();
-        setEditorFontSize(DEFAULT_EDITOR_FONT_SIZE);
-      }
-    }
-    window.addEventListener("keydown", handleShortcut);
-    return () => window.removeEventListener("keydown", handleShortcut);
-  }, [active]);
 
   async function execute(mode: "run" | "submit") {
     if (!detail || running) return;
@@ -210,7 +168,8 @@ export function LeetCodeWorkspace({
         output: submission.output,
       });
       onSubmission({
-        topicId: `remote:${target.slug}`,
+        topicId: problemId,
+        source: "leetcode",
         code,
         passed,
         passedCount: submission.passedCount ?? (passed ? 1 : 0),
@@ -323,6 +282,40 @@ export function LeetCodeWorkspace({
         </div>
 
         <div className="practice-tools">
+          {localTopic && onSwitchToLocal && (
+            <button
+              type="button"
+              className="button secondary-button"
+              onClick={onSwitchToLocal}
+              title="在同一道题上切到本地精练模式"
+            >
+              <Icon name="practice" size={15} />
+              本地精练
+            </button>
+          )}
+          <button
+            type="button"
+            className="button secondary-button"
+            onClick={() => setMaterialsOpen(true)}
+            title="查看题目资料与笔记"
+          >
+            <Icon name="note" size={15} />
+            资料 · 笔记
+          </button>
+          <button
+            type="button"
+            className="button secondary-button solution-entry-button"
+            onClick={() => setSolutionsOpen(true)}
+            title="查看 AI 题解（Markdown + PNG 图示）"
+          >
+            <Icon name="spark" size={15} />
+            AI 题解
+            {aiSolutionNotes.length > 0 && (
+              <span className="solution-notes-count">
+                {aiSolutionNotes.length}
+              </span>
+            )}
+          </button>
           <button
             type="button"
             className={`button secondary-button lc-fav-button ${
@@ -349,7 +342,7 @@ export function LeetCodeWorkspace({
                 target="_blank"
                 rel="noreferrer"
               >
-                题解
+                社区题解
                 <Icon name="external" size={14} />
               </a>
               <a
@@ -368,7 +361,7 @@ export function LeetCodeWorkspace({
 
       <div
         className={`lc-problem-layout ${
-          editorMaximized ? "is-editor-maximized" : ""
+          workbench.maximized ? "is-editor-maximized" : ""
         }`}
       >
         <section className="lc-problem-panel" aria-label="题目描述">
@@ -443,84 +436,25 @@ export function LeetCodeWorkspace({
         </section>
 
         <section className="code-workbench lc-workbench">
-          <div className="editor-chrome">
-            <div className="window-dots" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </div>
-            <span className="file-tab">
-              <Icon name="code" size={14} />
-              {isJava ? "Solution.java" : detail ? `solution.${detail.langSlug}` : "Solution.java"}
-            </span>
-            <span className="editor-language">
-              {isJava ? "Java 21" : detail?.langSlug ?? "LeetCode"}
-            </span>
-            <div className="editor-tools">
-              <div className="editor-zoom" role="group" aria-label="编辑区字号">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setEditorFontSize((current) =>
-                      clampFontSize(current - 1),
-                    )
-                  }
-                  disabled={editorFontSize <= MIN_EDITOR_FONT_SIZE}
-                  aria-label="缩小编辑区字号"
-                  title="缩小字号 (⌘−)"
-                >
-                  A−
-                </button>
-                <button
-                  type="button"
-                  className="editor-zoom-value"
-                  onClick={() => setEditorFontSize(DEFAULT_EDITOR_FONT_SIZE)}
-                  aria-label="重置字号"
-                  title="重置字号 (⌘0)"
-                >
-                  {Math.round(
-                    (editorFontSize / DEFAULT_EDITOR_FONT_SIZE) * 100,
-                  )}
-                  %
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setEditorFontSize((current) =>
-                      clampFontSize(current + 1),
-                    )
-                  }
-                  disabled={editorFontSize >= MAX_EDITOR_FONT_SIZE}
-                  aria-label="放大编辑区字号"
-                  title="放大字号 (⌘+)"
-                >
-                  A+
-                </button>
-              </div>
-              <button
-                type="button"
-                className={editorMaximized ? "is-active" : ""}
-                onClick={() => setEditorMaximized((current) => !current)}
-                aria-label={editorMaximized ? "还原分栏" : "放大编辑区"}
-                title={editorMaximized ? "还原分栏" : "放大编辑区"}
-              >
-                <Icon
-                  name={editorMaximized ? "minimize" : "maximize"}
-                  size={14}
-                />
-                {editorMaximized ? "还原" : "放大"}
-              </button>
-              <button
-                type="button"
-                className="editor-reset-button"
-                onClick={resetCode}
-                disabled={!detail}
-              >
-                <Icon name="reset" size={14} />
-                重置
-              </button>
-            </div>
-          </div>
+          <EditorChrome
+            fileLabel={
+              isJava
+                ? "Solution.java"
+                : detail
+                  ? `solution.${detail.langSlug}`
+                  : "Solution.java"
+            }
+            languageLabel={isJava ? "Java 21" : detail?.langSlug ?? "LeetCode"}
+            fontSize={workbench.fontSize}
+            percent={workbench.percent}
+            onDecreaseFont={workbench.decreaseFont}
+            onIncreaseFont={workbench.increaseFont}
+            onResetFont={workbench.resetFont}
+            maximized={workbench.maximized}
+            onToggleMaximize={workbench.toggleMaximized}
+            onResetCode={resetCode}
+            resetDisabled={!detail}
+          />
 
           {detail ? (
             isJava ? (
@@ -529,7 +463,7 @@ export function LeetCodeWorkspace({
                 value={code}
                 onChange={setCode}
                 onRun={() => void execute("run")}
-                fontSize={editorFontSize}
+                fontSize={workbench.fontSize}
                 ariaLabel="LeetCode Java 代码编辑器"
               />
             ) : (
@@ -547,7 +481,7 @@ export function LeetCodeWorkspace({
                     void execute("run");
                   }
                 }}
-                style={{ fontSize: `${editorFontSize}px` }}
+                style={{ fontSize: `${workbench.fontSize}px` }}
                 spellCheck={false}
                 aria-label="LeetCode 代码编辑器"
               />
@@ -604,69 +538,72 @@ export function LeetCodeWorkspace({
             </span>
           </div>
 
-          <section
-            className={`run-console ${
-              consoleOpen ? "is-open" : "is-collapsed"
-            }`}
-            aria-live="polite"
-          >
-            <header className="console-head">
-              <button
-                className="console-toggle"
-                type="button"
-                onClick={() => setConsoleOpen((current) => !current)}
-                aria-expanded={consoleOpen}
-                aria-controls={consoleId}
-                title={consoleOpen ? "收起运行结果 (⌘J)" : "展开运行结果 (⌘J)"}
-              >
+          <RunConsole
+            id={consoleId}
+            label="LEETCODE JUDGE"
+            open={consoleOpen}
+            onToggle={() => setConsoleOpen((current) => !current)}
+            badge={
+              judge ? (
                 <span
-                  className={`console-chevron ${consoleOpen ? "is-open" : ""}`}
+                  className={`result-badge ${
+                    judge.passed
+                      ? "is-pass"
+                      : judge.passed === false
+                        ? "is-fail"
+                        : ""
+                  }`}
                 >
-                  <Icon name="chevron" size={15} />
+                  {judge.status}
                 </span>
-                <span className="console-title">
-                  <span className="console-label">LEETCODE JUDGE</span>
-                  <strong>运行结果</strong>
-                </span>
-              </button>
-              <div className="console-head-meta">
-                {judge && (
-                  <span
-                    className={`result-badge ${
-                      judge.passed
-                        ? "is-pass"
-                        : judge.passed === false
-                          ? "is-fail"
-                          : ""
-                    }`}
-                  >
-                    {judge.status}
-                  </span>
-                )}
-                <kbd className="console-shortcut">⌘J</kbd>
-              </div>
-            </header>
-            <div
-              className="console-body"
-              id={consoleId}
-              hidden={!consoleOpen}
-            >
-              {judge ? (
-                <pre className="lc-console-output">{judge.output}</pre>
-              ) : (
-                <div className="console-empty">
-                  <div>
-                    <Icon name="practice" size={21} />
-                  </div>
-                  <p>
-                    运行样例或提交后，LeetCode 官方判题结果会显示在这里，并自动保存到答案记录。
-                  </p>
+              ) : null
+            }
+          >
+            {judge ? (
+              <pre className="lc-console-output">{judge.output}</pre>
+            ) : (
+              <div className="console-empty">
+                <div>
+                  <Icon name="practice" size={21} />
                 </div>
-              )}
-            </div>
-          </section>
+                <p>
+                  运行样例或提交后，LeetCode 官方判题结果会显示在这里，并自动保存到答案记录。
+                </p>
+              </div>
+            )}
+          </RunConsole>
         </section>
       </div>
+      {materialsOpen && (
+        <MaterialsDrawer
+          problemId={problemId}
+          title={title}
+          topic={localTopic}
+          notes={notes}
+          video={video}
+          onSaveVideo={onSaveVideo}
+          onSaveReflection={onSaveReflection}
+          aiSolutionCount={aiSolutionNotes.length}
+          onOpenAiSolutions={() => {
+            setMaterialsOpen(false);
+            setSolutionsOpen(true);
+          }}
+          onClose={() => setMaterialsOpen(false)}
+        />
+      )}
+      {solutionsOpen && (
+        <SolutionNotesModal
+          topic={{ title }}
+          notes={aiSolutionNotes}
+          onDelete={
+            onDeleteNote
+              ? (note) => onDeleteNote(note.topicId, note.id)
+              : undefined
+          }
+          onUpdateNote={onUpdateNote}
+          onClose={() => setSolutionsOpen(false)}
+        />
+      )}
     </main>
   );
 }

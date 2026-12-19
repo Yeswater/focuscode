@@ -1,10 +1,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  buildAgentModelCatalog,
   DEEPSEEK_BASE_URL,
   inferAgentProvider,
+  normalizeAgentModelList,
   normalizeDeepSeekModel,
   normalizeAgentProvider,
+  type AgentModelOption,
   type AgentProviderId,
 } from "../src/agent/providers";
 import { resolveAppDataDir } from "./app-data";
@@ -14,6 +17,8 @@ export type AgentProviderConfig = {
   baseUrl: string;
   model: string;
   apiKey: string;
+  models: AgentModelOption[];
+  modelsSyncedAt: number | null;
 };
 
 export type PublicAgentConfig = {
@@ -22,6 +27,8 @@ export type PublicAgentConfig = {
   model: string;
   hasApiKey: boolean;
   configured: boolean;
+  models: AgentModelOption[];
+  modelsSyncedAt: number | null;
 };
 
 export type AgentConfigInput = {
@@ -103,7 +110,14 @@ export function readAgentProviderConfig(
         : normalizeAgentModel(value.model);
     const apiKey =
       typeof value.apiKey === "string" ? value.apiKey.trim() : "";
-    return { provider, baseUrl, model, apiKey };
+    const models = normalizeAgentModelList(value.models, provider);
+    const modelsSyncedAt =
+      typeof value.modelsSyncedAt === "number" &&
+      Number.isFinite(value.modelsSyncedAt) &&
+      value.modelsSyncedAt > 0
+        ? value.modelsSyncedAt
+        : null;
+    return { provider, baseUrl, model, apiKey, models, modelsSyncedAt };
   } catch {
     throw new Error("教练模型配置不完整，请重新保存。");
   }
@@ -118,7 +132,60 @@ export function publicAgentConfig(
     model: config?.model ?? "",
     hasApiKey: Boolean(config?.apiKey),
     configured: Boolean(config?.apiKey && config.baseUrl && config.model),
+    models: buildAgentModelCatalog(
+      config?.provider ?? "deepseek",
+      config?.models ?? [],
+      config?.model ?? "",
+    ),
+    modelsSyncedAt: config?.modelsSyncedAt ?? null,
   };
+}
+
+function writeAgentConfigFile(
+  config: AgentProviderConfig,
+  configFile: string,
+) {
+  const directory = path.dirname(configFile);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const temporary = path.join(
+    directory,
+    `.${path.basename(configFile)}.${process.pid}.tmp`,
+  );
+  fs.writeFileSync(
+    temporary,
+    JSON.stringify(
+      {
+        version: 3,
+        provider: config.provider,
+        baseUrl: config.baseUrl,
+        model: config.model,
+        apiKey: config.apiKey,
+        models: config.models,
+        modelsSyncedAt: config.modelsSyncedAt,
+      },
+      null,
+      2,
+    ),
+    { encoding: "utf8", mode: 0o600 },
+  );
+  try {
+    fs.renameSync(temporary, configFile);
+  } catch (error) {
+    if (process.platform === "win32") {
+      fs.rmSync(configFile, { force: true });
+      fs.renameSync(temporary, configFile);
+    } else {
+      fs.rmSync(temporary, { force: true });
+      throw error;
+    }
+  }
+  if (process.platform !== "win32") {
+    try {
+      fs.chmodSync(configFile, 0o600);
+    } catch {
+      // The containing directory may enforce stricter platform permissions.
+    }
+  }
 }
 
 export function saveAgentProviderConfig(
@@ -145,34 +212,39 @@ export function saveAgentProviderConfig(
     apiKey = input.apiKey.trim();
     if (apiKey.length > 4096) throw new Error("模型 API Key 过长。");
   }
-  const directory = path.dirname(configFile);
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const temporary = path.join(
-    directory,
-    `.${path.basename(configFile)}.${process.pid}.tmp`,
+  const keepCatalog = Boolean(existing && !providerChanged && !clearApiKey);
+  const models = buildAgentModelCatalog(
+    provider,
+    keepCatalog ? existing?.models ?? [] : [],
+    model,
   );
-  fs.writeFileSync(
-    temporary,
-    JSON.stringify({ version: 2, provider, baseUrl, model, apiKey }, null, 2),
-    { encoding: "utf8", mode: 0o600 },
-  );
-  try {
-    fs.renameSync(temporary, configFile);
-  } catch (error) {
-    if (process.platform === "win32") {
-      fs.rmSync(configFile, { force: true });
-      fs.renameSync(temporary, configFile);
-    } else {
-      fs.rmSync(temporary, { force: true });
-      throw error;
-    }
-  }
-  if (process.platform !== "win32") {
-    try {
-      fs.chmodSync(configFile, 0o600);
-    } catch {
-      // The containing directory may enforce stricter platform permissions.
-    }
-  }
-  return publicAgentConfig({ provider, baseUrl, model, apiKey });
+  const modelsSyncedAt = keepCatalog
+    ? existing?.modelsSyncedAt ?? null
+    : null;
+  const saved: AgentProviderConfig = {
+    provider,
+    baseUrl,
+    model,
+    apiKey,
+    models,
+    modelsSyncedAt,
+  };
+  writeAgentConfigFile(saved, configFile);
+  return publicAgentConfig(saved);
+}
+
+export function updateAgentModelCatalog(
+  models: AgentModelOption[],
+  syncedAt: number,
+  configFile = resolveAgentConfigFile(),
+): AgentProviderConfig {
+  const existing = readAgentProviderConfig(configFile);
+  if (!existing) throw new Error("尚未配置模型 Provider。");
+  const updated: AgentProviderConfig = {
+    ...existing,
+    models: normalizeAgentModelList(models, existing.provider),
+    modelsSyncedAt: syncedAt,
+  };
+  writeAgentConfigFile(updated, configFile);
+  return updated;
 }

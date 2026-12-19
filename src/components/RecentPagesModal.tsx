@@ -6,7 +6,8 @@ import {
   type KeyboardEvent,
 } from "react";
 import type { AppView } from "../types";
-import { Icon, type IconName } from "./Icon";
+import { getViewMeta } from "../lib/navigation";
+import { Icon } from "./Icon";
 
 export type RecentPageItem = {
   tabId: string;
@@ -20,30 +21,6 @@ type RecentPagesModalProps = {
   items: RecentPageItem[];
   onSelect: (tabId: string) => void;
   onClose: () => void;
-};
-
-const iconByView: Record<AppView, IconName> = {
-  home: "home",
-  hot200: "hot200",
-  leetcode: "leetcode",
-  nowcoder: "nowcoder",
-  practice: "practice",
-  mock: "mock",
-  patterns: "patterns",
-  library: "library",
-  agent: "spark",
-};
-
-const labelByView: Record<AppView, string> = {
-  home: "今日计划",
-  hot200: "Hot 200 题单",
-  leetcode: "LeetCode",
-  nowcoder: "牛客",
-  practice: "手撕训练",
-  mock: "模拟面试",
-  patterns: "速查手册",
-  library: "讲解工坊",
-  agent: "Agent",
 };
 
 function preferredSelection(items: RecentPageItem[]) {
@@ -71,7 +48,7 @@ export function RecentPagesModal({
     const keyword = query.trim().toLowerCase();
     if (!keyword) return items;
     return items.filter((item) =>
-      `${item.title} ${labelByView[item.view]} ${item.isActive ? "当前" : item.isOpen ? "已打开" : "已关闭"}`
+      `${item.title} ${getViewMeta(item.view).label} ${item.isActive ? "当前" : item.isOpen ? "已打开" : "已关闭"}`
         .toLowerCase()
         .includes(keyword),
     );
@@ -228,12 +205,12 @@ export function RecentPagesModal({
                 >
                   <span className="recent-page-order">{index + 1}</span>
                   <span className="recent-page-icon" aria-hidden="true">
-                    <Icon name={iconByView[item.view]} size={16} />
+                    <Icon name={getViewMeta(item.view).icon} size={16} />
                   </span>
                   <span className="recent-page-copy">
                     <strong>{item.title}</strong>
                     <small>
-                      {labelByView[item.view]} ·{" "}
+                      {getViewMeta(item.view).label} ·{" "}
                       {item.isActive
                         ? "当前页面"
                         : item.isOpen

@@ -18,11 +18,15 @@ import {
   type LeetCodeProgressStatus,
 } from "../lib/leetcode-client";
 import {
-  collectArchivedSolutionNotes,
+  collectAiSolutionNotes,
   solutionNoteStorageKeys,
 } from "../lib/solution-notes";
 import type { LeetCodeSyncState } from "../lib/use-leetcode-sync";
-import type { AppSnapshot, LeetCodeTarget } from "../types";
+import type {
+  AppSnapshot,
+  ArchivedSolutionNote,
+  LeetCodeTarget,
+} from "../types";
 import { CodexSelect } from "./CodexSelect";
 import { Icon } from "./Icon";
 import { LinkedSolutionButton } from "./LinkedSolutionButton";
@@ -31,10 +35,11 @@ import { SolutionNotesModal } from "./SolutionNotesModal";
 type LeetCodePageProps = {
   leetcodeAccount: LeetCodeAccount;
   leetcodeSync: LeetCodeSyncState & { refresh: () => Promise<void> };
-  archivedNotes: AppSnapshot["archivedNotes"];
+  archivedNotes: AppSnapshot["notes"];
   onOpenProblem: (target: LeetCodeTarget) => void;
   onOpenSettings: () => void;
   onDeleteArchivedNote?: (topicId: string, noteId: string) => void;
+  onUpdateArchivedNote?: (note: ArchivedSolutionNote) => void;
 };
 
 type DifficultyFilter = "" | "Easy" | "Medium" | "Hard";
@@ -62,6 +67,7 @@ const PREFS_STORAGE_KEY = "focuscode.leetcode.listPrefs";
 
 const CATEGORY_OPTIONS = [
   { value: "all-code-essentials", label: "全部题目" },
+  { value: "hot200", label: "Hot 200 题单" },
   { value: "algorithms", label: "算法" },
   { value: "database", label: "数据库" },
   { value: "shell", label: "Shell" },
@@ -175,6 +181,7 @@ export function LeetCodePage({
   onOpenProblem,
   onOpenSettings,
   onDeleteArchivedNote,
+  onUpdateArchivedNote,
 }: LeetCodePageProps) {
   const [prefs, setPrefs] = usePersistentValue(
     "learning",
@@ -209,6 +216,7 @@ export function LeetCodePage({
     updatePref("skip", next);
   const [debouncedSearch, setDebouncedSearch] = useState(prefs.search);
   const { category, difficulty, status, sortKey, skip, search } = prefs;
+  const isHot200 = category === "hot200";
   const [checkinBusy, setCheckinBusy] = useState(false);
   const [checkinMessage, setCheckinMessage] = useState<string | null>(null);
   const [jumpValue, setJumpValue] = useState("");
@@ -223,14 +231,16 @@ export function LeetCodePage({
     ? leetcodeAccount.userSlug ?? leetcodeAccount.username ?? "connected"
     : "anonymous";
   const problemQuery = useSessionQuery<LeetCodeProblemPage>(
-    `leetcode:${accountScope}:problems:${JSON.stringify({
-      category,
-      difficulty,
-      skip,
-      sortKey,
-      search: debouncedSearch,
-      status,
-    })}`,
+    isHot200
+      ? null
+      : `leetcode:${accountScope}:problems:${JSON.stringify({
+          category,
+          difficulty,
+          skip,
+          sortKey,
+          search: debouncedSearch,
+          status,
+        })}`,
     () => {
       const sort = SORT_OPTIONS.find((item) => item.key === sortKey);
       return fetchLeetCodeProblems({
@@ -244,11 +254,11 @@ export function LeetCodePage({
         sortOrder: sort?.sortOrder ?? "ASCENDING",
       });
     },
-    { staleTimeMs: 60_000 },
+    { enabled: !isHot200, staleTimeMs: 60_000 },
   );
   const pageData = problemQuery.data;
-  const loading = problemQuery.loading;
-  const error = problemQuery.error;
+  const loading = isHot200 ? false : problemQuery.loading;
+  const error = isHot200 ? null : problemQuery.error;
   const dailyQuery = useSessionQuery<LeetCodeDailyChallenge | null>(
     `leetcode:${accountScope}:daily`,
     () => fetchDailyChallenge(),
@@ -260,6 +270,85 @@ export function LeetCodePage({
     () => new Map(hot200Problems.map((problem) => [problem.slug, problem])),
     [],
   );
+  const hot200Filtered = useMemo(() => {
+    if (!isHot200) return [];
+    const keyword = debouncedSearch.trim().toLowerCase();
+    const difficultyRank = { Easy: 0, Medium: 1, Hard: 2 } as const;
+    const filtered = hot200Problems.filter((problem) => {
+      if (difficulty && problem.difficulty !== difficulty) return false;
+      if (connected && status) {
+        const current = leetcodeSync.solved.has(problem.slug)
+          ? "SOLVED"
+          : leetcodeSync.attempted.has(problem.slug)
+            ? "ATTEMPTED"
+            : "TO_DO";
+        if (current !== status) return false;
+      }
+      if (!keyword) return true;
+      return [
+        String(problem.questionNumber),
+        problem.title,
+        problem.titleEn,
+        problem.slug,
+        problem.stage,
+        ...problem.tags,
+      ]
+        .join(" ")
+        .toLowerCase()
+        .includes(keyword);
+    });
+    return [...filtered].sort((left, right) => {
+      if (sortKey === "difficulty") {
+        return (
+          difficultyRank[left.difficulty] -
+            difficultyRank[right.difficulty] || left.rank - right.rank
+        );
+      }
+      return left.rank - right.rank;
+    });
+  }, [
+    connected,
+    debouncedSearch,
+    difficulty,
+    isHot200,
+    leetcodeSync.attempted,
+    leetcodeSync.solved,
+    sortKey,
+    status,
+  ]);
+  const total = isHot200 ? hot200Filtered.length : (pageData?.total ?? 0);
+  const displayProblems = useMemo<LeetCodeProblem[]>(() => {
+    if (!isHot200) return pageData?.problems ?? [];
+    return hot200Filtered
+      .slice(skip, skip + PAGE_SIZE)
+      .map((problem) => ({
+        id: problem.questionNumber,
+        frontendId: String(problem.questionNumber),
+        title: problem.title,
+        titleEn: problem.titleEn,
+        slug: problem.slug,
+        difficulty: problem.difficulty,
+        paidOnly: problem.paidOnly,
+        status: connected
+          ? leetcodeSync.solved.has(problem.slug)
+            ? "solved"
+            : leetcodeSync.attempted.has(problem.slug)
+              ? "attempted"
+              : "new"
+          : "new",
+        isFavorite: false,
+        acRate: null,
+        tags: problem.tags,
+      }));
+  }, [
+    connected,
+    hot200Filtered,
+    isHot200,
+    leetcodeSync.attempted,
+    leetcodeSync.solved,
+    pageData?.problems,
+    skip,
+  ]);
 
   useEffect(() => {
     const next = search.trim();
@@ -272,10 +361,10 @@ export function LeetCodePage({
   }, [debouncedSearch, search]);
 
   useEffect(() => {
-    if (pageData && pageData.total > 0 && skip >= pageData.total && skip > 0) {
+    if (skip > 0 && skip >= total) {
       setSkip(0);
     }
-  }, [pageData, setSkip, skip]);
+  }, [setSkip, skip, total]);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: 0 });
@@ -299,7 +388,10 @@ export function LeetCodePage({
     }
   }
 
-  function openProblem(problem: LeetCodeProblem) {
+  function openProblem(
+    problem: LeetCodeProblem,
+    source: "list" | "hot200" = "list",
+  ) {
     onOpenProblem({
       slug: problem.slug,
       title: problem.title,
@@ -307,7 +399,7 @@ export function LeetCodePage({
       paidOnly: problem.paidOnly,
       questionNumber: problem.frontendId,
       isFavorite: problem.isFavorite,
-      source: "list",
+      source,
     });
   }
 
@@ -320,7 +412,6 @@ export function LeetCodePage({
     return problem.status;
   }
 
-  const total = pageData?.total ?? 0;
   const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const currentPage = Math.min(
     pageCount,
@@ -348,7 +439,9 @@ export function LeetCodePage({
       <div className="page-top-zone lc-top-zone">
       <header className="lc-list-head">
         <div className="lc-list-title">
-          <span className="eyebrow">LeetCode CN · 全量题库</span>
+          <span className="eyebrow">
+            {isHot200 ? "LeetCode CN · Hot 200 题单" : "LeetCode CN · 全量题库"}
+          </span>
           <h1>LeetCode 题库</h1>
         </div>
 
@@ -538,6 +631,14 @@ export function LeetCodePage({
             <span>
               共 <strong>{total || (loading ? "…" : 0)}</strong> 题
             </span>
+            {isHot200 && (
+              <span
+                className="nc-topic-meta"
+                title="Hot 200 是 LeetCode 题库的题单筛选"
+              >
+                Hot 200 题单 · 五阶段精选
+              </span>
+            )}
             {total > 0 && (
               <span className="lc-page-range">
                 第 {rangeStart}–{rangeEnd} 题
@@ -570,7 +671,7 @@ export function LeetCodePage({
             </span>
             <button
               type="button"
-              disabled={!pageData?.hasMore || loading}
+              disabled={skip + PAGE_SIZE >= total || loading}
               onClick={() => setSkip((current) => current + PAGE_SIZE)}
             >
               下一页
@@ -611,11 +712,11 @@ export function LeetCodePage({
               </button>
             </div>
           )}
-          {pageData?.problems.map((problem) => {
+          {displayProblems.map((problem) => {
             const currentStatus = effectiveStatus(problem);
             const hot = hotBySlug.get(problem.slug);
             const noteKeys = solutionNoteKeysForSlug(problem.slug);
-            const linkedNotes = collectArchivedSolutionNotes(
+            const linkedNotes = collectAiSolutionNotes(
               archivedNotes,
               noteKeys,
             );
@@ -629,7 +730,9 @@ export function LeetCodePage({
                 <button
                   type="button"
                   className={`lc-row is-${currentStatus}`}
-                  onClick={() => openProblem(problem)}
+                  onClick={() =>
+                    openProblem(problem, isHot200 ? "hot200" : "list")
+                  }
                 >
                   <span className="lc-row-id">{problem.frontendId}</span>
                   <span className="lc-row-main">
@@ -695,20 +798,24 @@ export function LeetCodePage({
               </div>
             );
           })}
-          {pageData && !pageData.problems.length && !loading && (
+          {!loading && !error && (isHot200 || pageData) && total === 0 && (
             <div className="lc-list-state">
               <div>
                 <Icon name="library" size={22} />
               </div>
               <strong>没有符合条件的题目</strong>
-              <p>换一个关键词、难度或状态，或者切回全部题目。</p>
+              <p>
+                {isHot200
+                  ? "换一个关键词、难度或状态，或者清空当前筛选。"
+                  : "换一个关键词、难度或状态，或者切回全部题目。"}
+              </p>
               <button
                 type="button"
                 onClick={() => {
                   changeFilter(() => {
                     setSearch("");
                     setDebouncedSearch("");
-                    setCategory("all-code-essentials");
+                    if (!isHot200) setCategory("all-code-essentials");
                     setDifficulty("");
                     setStatus("");
                     setSortKey("default");
@@ -724,7 +831,7 @@ export function LeetCodePage({
       {solutionTarget && (
         <SolutionNotesModal
           topic={{ title: solutionTarget.title }}
-          notes={collectArchivedSolutionNotes(
+          notes={collectAiSolutionNotes(
             archivedNotes,
             solutionTarget.keys,
           )}
@@ -733,6 +840,7 @@ export function LeetCodePage({
               ? (note) => onDeleteArchivedNote(note.topicId, note.id)
               : undefined
           }
+          onUpdateNote={onUpdateArchivedNote}
           onClose={() => setSolutionTarget(null)}
         />
       )}

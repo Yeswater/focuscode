@@ -1,6 +1,10 @@
 import { localProxyFetch } from "./local-proxy";
 import { invokeNative, isTauriRuntime } from "./runtime";
-import type { AgentProviderId } from "../agent/providers";
+import {
+  buildAgentModelCatalog,
+  type AgentModelOption,
+  type AgentProviderId,
+} from "../agent/providers";
 
 export type AgentConfigView = {
   provider: AgentProviderId;
@@ -8,6 +12,8 @@ export type AgentConfigView = {
   model: string;
   hasApiKey: boolean;
   configured: boolean;
+  models: AgentModelOption[];
+  modelsSyncedAt: number | null;
 };
 
 export type AgentConfigUpdate = {
@@ -18,7 +24,7 @@ export type AgentConfigUpdate = {
   clearApiKey?: boolean;
 };
 
-type ConfigPayload = AgentConfigView & {
+type ConfigPayload = Partial<AgentConfigView> & {
   ok?: boolean;
   error?: string;
 };
@@ -33,12 +39,23 @@ async function parseConfigResponse(response: Response) {
   if (!response.ok || payload.ok === false) {
     throw new Error(payload.error ?? "读取模型配置失败。");
   }
+  const provider: AgentProviderId =
+    payload.provider === "custom" ? "custom" : "deepseek";
+  const model = typeof payload.model === "string" ? payload.model : "";
+  const modelsSyncedAt =
+    typeof payload.modelsSyncedAt === "number" &&
+    Number.isFinite(payload.modelsSyncedAt) &&
+    payload.modelsSyncedAt > 0
+      ? payload.modelsSyncedAt
+      : null;
   return {
-    provider: payload.provider === "custom" ? "custom" : "deepseek",
-    baseUrl: payload.baseUrl ?? "",
-    model: payload.model ?? "",
+    provider,
+    baseUrl: typeof payload.baseUrl === "string" ? payload.baseUrl : "",
+    model,
     hasApiKey: Boolean(payload.hasApiKey),
     configured: Boolean(payload.configured),
+    models: buildAgentModelCatalog(provider, payload.models, model),
+    modelsSyncedAt,
   } satisfies AgentConfigView;
 }
 
@@ -62,6 +79,19 @@ export async function saveAgentConfig(
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(update),
+    }),
+  );
+}
+
+export async function discoverAgentModels(): Promise<AgentConfigView> {
+  if (isTauriRuntime()) {
+    return invokeNative<AgentConfigView>("agent_discover_models");
+  }
+  return parseConfigResponse(
+    await localProxyFetch("/api/agent/models", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
     }),
   );
 }

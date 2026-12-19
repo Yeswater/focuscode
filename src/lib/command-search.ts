@@ -1,6 +1,11 @@
 import type { IconName } from "../components/Icon";
 import type { Hot200Problem } from "../data/hot200";
 import type { PatternGuide } from "../data/patterns";
+import { viewRegistry } from "./navigation";
+import {
+  canonicalProblemIdForTopic,
+  normalizeProblemId,
+} from "./problem-identity";
 import type {
   AppSnapshot,
   AppView,
@@ -79,89 +84,15 @@ const difficultyTones: Record<Difficulty, "easy" | "medium" | "hard"> = {
   Hard: "hard",
 };
 
-const pageEntries: CommandEntry[] = [
-  {
-    id: "page:home",
-    group: "page",
-    title: "今日计划",
-    subtitle: "查看今日推荐、复习安排与学习进度",
-    keywords: ["home", "today", "首页", "计划", "推荐", "复习"],
-    icon: "home",
-    action: { type: "navigate", view: "home" },
-  },
-  {
-    id: "page:hot200",
-    group: "page",
-    title: "Hot 200",
-    subtitle: "浏览 Hot 200 题单与分阶段进度",
-    keywords: ["hot200", "hot 200", "热题", "题单", "200"],
-    icon: "hot200",
-    action: { type: "navigate", view: "hot200" },
-  },
-  {
-    id: "page:leetcode",
-    group: "page",
-    title: "LeetCode",
-    subtitle: "浏览与练习 LeetCode 官方题库",
-    keywords: ["leetcode", "力扣", "lc", "题库"],
-    icon: "leetcode",
-    action: { type: "navigate", view: "leetcode" },
-  },
-  {
-    id: "page:nowcoder",
-    group: "page",
-    title: "牛客",
-    subtitle: "浏览牛客题单与专项练习",
-    keywords: ["nowcoder", "牛客网", "牛客题库", "题单"],
-    icon: "nowcoder",
-    action: { type: "navigate", view: "nowcoder" },
-  },
-  {
-    id: "page:practice",
-    group: "page",
-    title: "限时手撕",
-    subtitle: "进入今日推荐题目的限时训练",
-    keywords: ["practice", "手撕", "限时", "训练", "刷题"],
-    icon: "practice",
-    action: { type: "navigate", view: "practice" },
-  },
-  {
-    id: "page:mock",
-    group: "page",
-    title: "模拟面试",
-    subtitle: "设置时长并开始一场模拟面试",
-    keywords: ["mock", "interview", "面试", "模拟"],
-    icon: "mock",
-    action: { type: "navigate", view: "mock" },
-  },
-  {
-    id: "page:patterns",
-    group: "page",
-    title: "速查手册",
-    subtitle: "按识别信号与模板速查题型",
-    keywords: ["patterns", "题型", "模板", "手册", "速查"],
-    icon: "patterns",
-    action: { type: "navigate", view: "patterns" },
-  },
-  {
-    id: "page:library",
-    group: "page",
-    title: "讲解工坊",
-    subtitle: "图文教程、讲解视频与生成缓存",
-    keywords: ["library", "教程", "视频", "讲解", "工坊"],
-    icon: "library",
-    action: { type: "navigate", view: "library" },
-  },
-  {
-    id: "page:agent",
-    group: "page",
-    title: "Agent",
-    subtitle: "按工作区管理对话并结合当前页面上下文",
-    keywords: ["agent", "ai", "对话", "chat", "助手", "工作区", "会话"],
-    icon: "spark",
-    action: { type: "navigate", view: "agent" },
-  },
-];
+const pageEntries: CommandEntry[] = viewRegistry.map((item) => ({
+  id: `page:${item.view}`,
+  group: "page",
+  title: item.label,
+  subtitle: item.subtitle,
+  keywords: item.keywords,
+  icon: item.icon,
+  action: { type: "navigate", view: item.view },
+}));
 
 const actionEntries: CommandEntry[] = [
   {
@@ -214,9 +145,11 @@ function uniqueParts(parts: Array<string | undefined | null>) {
 
 function topicStatusLabel(
   snapshot: Pick<AppSnapshot, "progress"> | undefined,
-  topicId: string,
+  topic: Topic,
 ) {
-  const progress = snapshot?.progress[topicId];
+  const progress =
+    snapshot?.progress[canonicalProblemIdForTopic(topic)] ??
+    snapshot?.progress[topic.id];
   if (!progress) return undefined;
   if (progress.status === "mastered") return "已掌握";
   if (progress.status === "learning" || progress.status === "reviewing") {
@@ -261,7 +194,10 @@ function buildTopicEntry(
   hot: Hot200Problem | undefined,
   snapshot: Pick<AppSnapshot, "progress" | "notes"> | undefined,
 ): CommandEntry {
-  const note = snapshot?.notes[topic.id]?.trim() || undefined;
+  const note = snapshot?.notes[canonicalProblemIdForTopic(topic)]
+    ?.map((item) => item.content)
+    .join(" ")
+    .trim() || undefined;
   const action: CommandAction =
     hot && !hot.localTopicId
       ? {
@@ -285,7 +221,7 @@ function buildTopicEntry(
     number: topic.questionNumber,
     badge: difficultyLabels[topic.difficulty],
     badgeTone: difficultyTones[topic.difficulty],
-    statusLabel: topicStatusLabel(snapshot, topic.id),
+    statusLabel: topicStatusLabel(snapshot, topic),
     action,
   };
 }
@@ -297,7 +233,8 @@ function recentTopicIds(
   const timestamps = new Map<string, number>();
   const record = (topicId: string | undefined, at: number | null | undefined) => {
     if (!topicId || !at) return;
-    timestamps.set(topicId, Math.max(timestamps.get(topicId) ?? 0, at));
+    const key = normalizeProblemId(topicId);
+    timestamps.set(key, Math.max(timestamps.get(key) ?? 0, at));
   };
   for (const session of snapshot.sessions ?? []) {
     if (session.topicId) record(session.topicId, session.completedAt);
@@ -319,6 +256,9 @@ export function buildCommandEntries(input: {
   const { topics, hot200, patterns, snapshot } = input;
   const hotBySlug = new Map(hot200.map((problem) => [problem.slug, problem]));
   const topicById = new Map(topics.map((topic) => [topic.id, topic]));
+  const topicByCanonicalId = new Map(
+    topics.map((topic) => [canonicalProblemIdForTopic(topic), topic]),
+  );
   const hotByTopicId = new Map(
     hot200
       .filter((problem) => problem.localTopicId)
@@ -328,7 +268,7 @@ export function buildCommandEntries(input: {
   const recentEntries: CommandEntry[] = [];
   for (const topicId of recentTopicIds(snapshot)) {
     if (recentEntries.length >= 5) break;
-    const topic = topicById.get(topicId);
+    const topic = topicByCanonicalId.get(topicId) ?? topicById.get(topicId);
     if (!topic) continue;
     const hot = hotByTopicId.get(topic.id) ?? hotBySlug.get(topic.slug ?? "");
     recentEntries.push({
@@ -336,11 +276,17 @@ export function buildCommandEntries(input: {
       group: "recent",
       title: topic.title,
       subtitle: hotTopicSubtitle(topic, hot),
-      keywords: topicKeywords(topic, hot, snapshot?.notes[topic.id]?.trim()),
+      keywords: topicKeywords(
+        topic,
+        hot,
+        snapshot?.notes[canonicalProblemIdForTopic(topic)]
+          ?.map((item) => item.content)
+          .join(" "),
+      ),
       number: topic.questionNumber,
       badge: difficultyLabels[topic.difficulty],
       badgeTone: difficultyTones[topic.difficulty],
-      statusLabel: topicStatusLabel(snapshot, topic.id),
+      statusLabel: topicStatusLabel(snapshot, topic),
       icon: "clock",
       action: { type: "practice-topic", topicId: topic.id },
     });

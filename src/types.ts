@@ -4,14 +4,15 @@ export type Platform = "LeetCode" | "牛客网";
 
 export type AppView =
   | "home"
-  | "hot200"
-  | "leetcode"
-  | "nowcoder"
-  | "practice"
+  | "problems"
+  | "workspace"
   | "mock"
   | "patterns"
-  | "library"
   | "agent";
+
+export type ProblemSource = "leetcode" | "nowcoder";
+
+export type WorkspaceMode = "guided" | "mock" | "leetcode" | "nowcoder";
 
 export type LeetCodeTarget = {
   slug: string;
@@ -165,6 +166,7 @@ export type RemoteProblemDetail = {
 export type Submission = {
   id: string;
   topicId: string;
+  source?: "local" | "leetcode" | "nowcoder";
   code: string;
   passed: boolean;
   passedCount: number;
@@ -214,30 +216,44 @@ export type ArchivedSolutionDiagram = {
   xml: string;
 };
 
+export type ArchivedSolutionAsset = {
+  path: string;
+  mimeType: "image/png";
+  dataUrl: string;
+  title: string;
+  diagramIndex?: number;
+  pageIndex?: number;
+  pageId?: string;
+  width?: number;
+  height?: number;
+};
+
 export type ArchivedSolutionNote = {
   id: string;
   topicId: string;
+  kind?: "reflection" | "solution" | "ai";
   title: string;
   content: string;
   diagrams: ArchivedSolutionDiagram[];
+  assets?: ArchivedSolutionAsset[];
   createdAt: number;
+  updatedAt?: number;
   sessionId?: string;
 };
 
 export type ArchivedSolutionNoteInput = {
   topicId: string;
+  kind?: "reflection" | "solution" | "ai";
   title: string;
   content: string;
   diagrams?: ArchivedSolutionDiagram[];
+  assets?: ArchivedSolutionAsset[];
   sessionId?: string;
 };
 
 export type AppSnapshot = {
   submissions: Submission[];
-  solvedIds: string[];
-  bookmarks: string[];
-  notes: Record<string, string>;
-  archivedNotes: Record<string, ArchivedSolutionNote[]>;
+  notes: Record<string, ArchivedSolutionNote[]>;
   studies: Record<string, GeneratedStudy>;
   videos: Record<string, VideoAsset>;
   failedReviewIds: string[];
@@ -246,5 +262,4 @@ export type AppSnapshot = {
   progress: Record<string, TopicProgress>;
   sessions: TrainingSession[];
   profile: LearningProfile;
-  hot200Progress: Record<string, Hot200Status>;
 };

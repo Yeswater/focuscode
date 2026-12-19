@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { navigationItems } from "../lib/navigation";
+import { getViewMeta, navigationItems } from "../lib/navigation";
 import { isTauriRuntime } from "../lib/runtime";
 import type { AppView } from "../types";
-import { Icon, type IconName } from "./Icon";
+import { Icon } from "./Icon";
 
 export type WindowTabItem = {
   id: string;
@@ -20,18 +20,6 @@ type WindowTabsProps = {
   onActivate: (tabId: string) => void;
   onClose: (tabId: string) => void;
   onOpenView: (view: AppView) => void;
-};
-
-const iconByView: Record<AppView, IconName> = {
-  home: "home",
-  hot200: "hot200",
-  leetcode: "leetcode",
-  nowcoder: "nowcoder",
-  practice: "practice",
-  mock: "mock",
-  patterns: "patterns",
-  library: "library",
-  agent: "spark",
 };
 
 function hasMacTrafficLights() {
@@ -176,7 +164,7 @@ export function WindowTabs({
                   onKeyDown={(event) => handleTabKeyDown(event, index)}
                   title={tab.title}
                 >
-                  <Icon name={iconByView[tab.view]} size={14} />
+                  <Icon name={getViewMeta(tab.view).icon} size={14} />
                   <span>{tab.title}</span>
                 </button>
                 {showClose && (

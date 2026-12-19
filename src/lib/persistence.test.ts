@@ -105,7 +105,10 @@ test("旧版快照迁移时拆分学习记录与可删除生成缓存", async ()
   );
 
   const loaded = await loadStoredAppData();
-  assert.equal(loaded.learning.notes["two-sum"], "保留这段笔记");
+  const migratedNotes = loaded.learning.notes["leetcode:two-sum"];
+  assert.equal(migratedNotes.length, 1);
+  assert.equal(migratedNotes[0].kind, "reflection");
+  assert.equal(migratedNotes[0].content, "保留这段笔记");
   assert.equal("studies" in loaded.learning, false);
   assert.equal(loaded.generated.studies["two-sum"].explanation, "可重建讲义");
   assert.equal(
@@ -115,8 +118,11 @@ test("旧版快照迁移时拆分学习记录与可删除生成缓存", async ()
 
   const learningDocument = await loadDocument("learning", "snapshot");
   const cacheDocument = await loadDocument("cache", "generated");
+  const storedLearning = learningDocument.value as {
+    notes: Record<string, Array<{ content: string }>>;
+  };
   assert.equal(
-    (learningDocument.value as typeof legacy).notes["two-sum"],
+    storedLearning.notes["leetcode:two-sum"][0].content,
     "保留这段笔记",
   );
   assert.equal(
@@ -128,7 +134,8 @@ test("旧版快照迁移时拆分学习记录与可删除生成缓存", async ()
   assert.equal((await loadDocument("cache", "generated")).value, null);
   const afterClear = await loadDocument("learning", "snapshot");
   assert.equal(
-    (afterClear.value as typeof legacy).notes["two-sum"],
+    (afterClear.value as typeof storedLearning).notes["leetcode:two-sum"][0]
+      .content,
     "保留这段笔记",
   );
 });
@@ -253,7 +260,87 @@ test("旧快照可规范化，生成内容不会进入持久快照", () => {
     videos: {},
   });
   const split = splitSnapshot(full);
-  assert.deepEqual(split.learning.solvedIds, ["two-sum"]);
+  assert.equal(
+    split.learning.progress["leetcode:two-sum"].status,
+    "reviewing",
+  );
+  assert.equal(split.learning.progress["leetcode:two-sum"].passes, 1);
+  assert.equal("solvedIds" in split.learning, false);
   assert.deepEqual(split.generated, { studies: {}, videos: {} });
   assert.equal("videos" in split.learning, false);
+});
+
+test("旧版进度、Hot 200 状态与双份笔记合并到规范题目身份", () => {
+  const normalized = normalizeLegacySnapshot({
+    progress: {
+      "two-sum": {
+        status: "learning",
+        attempts: 3,
+        passes: 2,
+        lastPracticedAt: 200,
+        lastPassedAt: 100,
+        nextReviewAt: 500,
+        confidence: "good",
+        oralReady: true,
+      },
+      "remote:two-sum": {
+        status: "mastered",
+        attempts: 2,
+        passes: 2,
+        lastPracticedAt: 300,
+        lastPassedAt: 250,
+        nextReviewAt: 400,
+        confidence: "easy",
+        oralReady: false,
+      },
+    },
+    hot200Progress: { "102": "done" },
+    notes: { "binary-tree-level-order": "复盘：先记录下一层节点" },
+    archivedNotes: {
+      "remote:binary-tree-level-order-traversal": [
+        {
+          id: "solution-1",
+          topicId: "remote:binary-tree-level-order-traversal",
+          kind: "solution",
+          title: "题解",
+          content: "用队列逐层遍历",
+          diagrams: [],
+          createdAt: 50,
+        },
+      ],
+    },
+  });
+
+  const mergedProgress = normalized.progress["leetcode:two-sum"];
+  assert.equal(mergedProgress.status, "mastered");
+  assert.equal(mergedProgress.attempts, 3);
+  assert.equal(mergedProgress.passes, 2);
+  assert.equal(mergedProgress.lastPracticedAt, 300);
+  assert.equal(mergedProgress.lastPassedAt, 250);
+  assert.equal(mergedProgress.nextReviewAt, 400);
+  assert.equal(mergedProgress.confidence, "good");
+  assert.equal(mergedProgress.oralReady, true);
+
+  const hot200Progress =
+    normalized.progress["leetcode:binary-tree-level-order-traversal"];
+  assert.equal(hot200Progress.status, "reviewing");
+  assert.equal(hot200Progress.attempts, 1);
+  assert.equal(hot200Progress.passes, 1);
+
+  const notes =
+    normalized.notes["leetcode:binary-tree-level-order-traversal"];
+  assert.deepEqual(
+    notes.map((note) => note.kind).sort(),
+    ["reflection", "solution"],
+  );
+  assert.equal(
+    notes.find((note) => note.kind === "reflection")?.content,
+    "复盘：先记录下一层节点",
+  );
+  assert.equal(
+    notes.find((note) => note.kind === "solution")?.content,
+    "用队列逐层遍历",
+  );
+  assert.equal("hot200Progress" in normalized, false);
+  assert.equal("archivedNotes" in normalized, false);
 });

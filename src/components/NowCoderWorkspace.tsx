@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { NowCoderAccount } from "../lib/nowcoder-account";
 import {
-  numberCodec,
   stringCodec,
   usePersistentValue,
 } from "../lib/persistent-value";
@@ -31,21 +30,35 @@ import {
   type NowCoderSubmissionRecord,
 } from "../lib/nowcoder-client";
 import { sanitizeProblemHtml } from "../lib/problem-html";
-import type { Submission } from "../types";
+import { nowcoderProblemId } from "../lib/problem-identity";
+import { problemDraftStorageKey, readLegacyDraft } from "../lib/problem-drafts";
+import { isAiSolutionNote } from "../lib/solution-notes";
+import { useCodeWorkbench } from "../lib/use-code-workbench";
+import type {
+  ArchivedSolutionNote,
+  Submission,
+  Topic,
+  VideoAsset,
+} from "../types";
+import { EditorChrome, RunConsole } from "./CodeWorkbench";
 import { Icon } from "./Icon";
 import { JavaEditor } from "./JavaEditor";
+import { MaterialsDrawer } from "./MaterialsDrawer";
+import { SolutionNotesModal } from "./SolutionNotesModal";
 
 type NowCoderWorkspaceProps = {
   target: NowCoderProblemTarget;
   account: NowCoderAccount;
-  loginBusy: boolean;
-  accountRestoreBusy: boolean;
   active?: boolean;
   onBack: () => void;
-  onLogin: () => void;
-  onRestore: () => void;
-  onCancelLogin: () => void;
   onSubmission?: (input: Omit<Submission, "id" | "createdAt">) => void;
+  notes: ArchivedSolutionNote[];
+  topic?: Topic;
+  video?: VideoAsset;
+  onSaveVideo: (video: VideoAsset) => void;
+  onSaveReflection: (problemId: string, content: string) => void;
+  onDeleteNote?: (problemId: string, noteId: string) => void;
+  onUpdateNote?: (note: ArchivedSolutionNote) => void;
 };
 
 type JudgeView = {
@@ -53,23 +66,6 @@ type JudgeView = {
   passed: boolean | null;
   output: string;
 };
-
-const EDITOR_FONT_STORAGE_KEY = "focuscode.nc.editorFontSize";
-const EDITOR_DRAFT_PREFIX = "focuscode.nc.draft.";
-const DEFAULT_EDITOR_FONT_SIZE = 13;
-const MIN_EDITOR_FONT_SIZE = 11;
-const MAX_EDITOR_FONT_SIZE = 22;
-
-function clampFontSize(value: number) {
-  return Math.min(
-    MAX_EDITOR_FONT_SIZE,
-    Math.max(MIN_EDITOR_FONT_SIZE, Math.round(value)),
-  );
-}
-
-function draftKey(uuid: string) {
-  return `${EDITOR_DRAFT_PREFIX}${uuid}`;
-}
 
 function describeError(error: unknown) {
   return error instanceof Error ? error.message : String(error);
@@ -116,19 +112,22 @@ function formatRecordTime(timestamp: number | null) {
 export function NowCoderWorkspace({
   target,
   account,
-  loginBusy,
-  accountRestoreBusy,
   active = true,
   onBack,
-  onLogin,
-  onRestore,
-  onCancelLogin,
   onSubmission,
+  notes,
+  topic,
+  video,
+  onSaveVideo,
+  onSaveReflection,
+  onDeleteNote,
+  onUpdateNote,
 }: NowCoderWorkspaceProps) {
   const editorId = useId();
   const testInputId = useId();
   const testOutputId = useId();
   const consoleId = useId();
+  const problemId = nowcoderProblemId(target.uuid);
   const accountScope = account.connected
     ? String(account.userId ?? account.username ?? "connected")
     : "anonymous";
@@ -144,21 +143,30 @@ export function NowCoderWorkspace({
   const favoriteKey = detail
     ? `nowcoder:${accountScope}:favorite:${detail.questionId}`
     : null;
-  const storageDraftKey = draftKey(target.uuid);
+  const [languageId, setLanguageId] = useState<number | null>(
+    () => detail?.selectedLanguage?.id ?? detail?.languages[0]?.id ?? null,
+  );
+  const selectedLanguage: NowCoderLanguage | null =
+    detail?.languages.find((language) => language.id === languageId) ??
+    detail?.selectedLanguage ??
+    detail?.languages[0] ??
+    null;
+  const languageKey = selectedLanguage ? `nc-${selectedLanguage.id}` : "nc";
+  const draftStorageKey = problemDraftStorageKey(problemId, languageKey);
+  const initialDraft =
+    readLegacyDraft([`focuscode.nc.draft.${target.uuid}`]) ??
+    selectedLanguage?.template ??
+    detail?.javaTemplate ??
+    "";
   const [code, setCode] = usePersistentValue(
     "learning",
-    `draft:${storageDraftKey}`,
-    detail?.selectedLanguage?.template || detail?.javaTemplate || "",
+    draftStorageKey,
+    initialDraft,
     stringCodec(),
     {
       enabled: Boolean(detail),
       debounceMs: 250,
-      legacyLocalStorage: true,
-      legacyKey: storageDraftKey,
     },
-  );
-  const [languageId, setLanguageId] = useState<number | null>(
-    () => detail?.selectedLanguage?.id ?? detail?.languages[0]?.id ?? null,
   );
   const [testInput, setTestInput] = useState(
     () => detail?.samples[0]?.input ?? "",
@@ -175,33 +183,26 @@ export function NowCoderWorkspace({
     "latest" | "accepted" | null
   >(null);
   const [headerNotice, setHeaderNotice] = useState<string | null>(null);
-  const [editorFontSize, setEditorFontSize] = usePersistentValue(
-    "learning",
-    `setting:${EDITOR_FONT_STORAGE_KEY}`,
-    DEFAULT_EDITOR_FONT_SIZE,
-    numberCodec(clampFontSize),
-    {
-      legacyLocalStorage: true,
-      legacyKey: EDITOR_FONT_STORAGE_KEY,
-    },
-  );
-  const [editorMaximized, setEditorMaximized] = useState(false);
+  const [materialsOpen, setMaterialsOpen] = useState(false);
+  const [solutionsOpen, setSolutionsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [history, setHistory] = useState<NowCoderSubmissionRecord[]>([]);
   const requestLockRef = useRef(false);
   const favoriteTouchedRef = useRef(false);
-
-  const selectedLanguage: NowCoderLanguage | null =
-    detail?.languages.find((language) => language.id === languageId) ??
-    detail?.selectedLanguage ??
-    detail?.languages[0] ??
-    null;
+  const workbench = useCodeWorkbench({
+    active,
+    containerSelector: ".nc-workbench",
+    editorId,
+    inputIds: [testInputId, testOutputId],
+    onToggleConsole: () => setConsoleOpen((current) => !current),
+  });
   const title = detail?.title || target.title || "牛客题目";
   const difficulty = detail?.difficulty ?? target.difficulty ?? 3;
   const questionNumber = detail?.number || target.number || "";
   const originalUrl = detail?.externalUrl ?? nowCoderPracticeUrl(target);
+  const aiSolutionNotes = notes.filter(isAiSolutionNote);
   const isJava = isJavaLanguage(selectedLanguage);
 
   useEffect(() => {
@@ -249,66 +250,6 @@ export function NowCoderWorkspace({
       cancelled = true;
     };
   }, [account.connected, detail, detailKey, favoriteKey]);
-
-  useEffect(() => {
-    if (!active) return;
-    function handleShortcut(event: KeyboardEvent) {
-      if (
-        event.defaultPrevented ||
-        event.altKey ||
-        event.shiftKey ||
-        document.querySelector('[aria-modal="true"]')
-      ) {
-        return;
-      }
-      const modifier = event.metaKey || event.ctrlKey;
-      if (!modifier) return;
-      const key = event.key.toLowerCase();
-      if (event.code === "KeyJ" || key === "j") {
-        event.preventDefault();
-        if (!event.repeat) setConsoleOpen((current) => !current);
-        return;
-      }
-      const targetElement = event.target;
-      const insideWorkbench =
-        targetElement instanceof Element &&
-        Boolean(targetElement.closest(".nc-workbench"));
-      const editorFocused =
-        document.activeElement?.id === editorId ||
-        document.activeElement?.id === testInputId ||
-        document.activeElement?.id === testOutputId;
-      if (!insideWorkbench && !editorFocused) return;
-      if (
-        event.code === "Equal" ||
-        event.code === "NumpadAdd" ||
-        event.key === "=" ||
-        event.key === "+"
-      ) {
-        event.preventDefault();
-        setEditorFontSize((current) => clampFontSize(current + 1));
-        return;
-      }
-      if (
-        event.code === "Minus" ||
-        event.code === "NumpadSubtract" ||
-        event.key === "-"
-      ) {
-        event.preventDefault();
-        setEditorFontSize((current) => clampFontSize(current - 1));
-        return;
-      }
-      if (
-        event.code === "Digit0" ||
-        event.code === "Numpad0" ||
-        event.key === "0"
-      ) {
-        event.preventDefault();
-        setEditorFontSize(DEFAULT_EDITOR_FONT_SIZE);
-      }
-    }
-    window.addEventListener("keydown", handleShortcut);
-    return () => window.removeEventListener("keydown", handleShortcut);
-  }, [active]);
 
   useEffect(() => {
     if (!historyOpen || !active) return;
@@ -362,7 +303,8 @@ export function NowCoderWorkspace({
         output: result.output,
       });
       onSubmission?.({
-        topicId: `nowcoder:${detail.uuid}`,
+        topicId: problemId,
+        source: "nowcoder",
         code,
         passed: result.passed === true,
         passedCount: result.rightCaseNum,
@@ -521,38 +463,29 @@ export function NowCoderWorkspace({
         </div>
 
         <div className="practice-tools nc-practice-tools">
-          {!account.connected &&
-            (account.authorizationRequired ? (
-              <>
-                <button
-                  className="button primary-button nc-compact-button"
-                  type="button"
-                  disabled={accountRestoreBusy}
-                  onClick={onRestore}
-                  title="授权 FocusCode 读取本机保存的牛客登录"
-                >
-                  {accountRestoreBusy ? "等待系统授权..." : "恢复登录"}
-                </button>
-                <button
-                  className="button secondary-button nc-compact-button"
-                  type="button"
-                  disabled={loginBusy}
-                  onClick={onLogin}
-                >
-                  重新登录
-                </button>
-              </>
-            ) : (
-              <button
-                className="button primary-button nc-compact-button"
-                type="button"
-                disabled={loginBusy}
-                onClick={loginBusy ? onCancelLogin : onLogin}
-                title="打开牛客官方登录窗口"
-              >
-                {loginBusy ? "等待登录..." : "登录牛客"}
-              </button>
-            ))}
+          <button
+            type="button"
+            className="button secondary-button nc-compact-button"
+            onClick={() => setMaterialsOpen(true)}
+            title="查看题目资料与笔记"
+          >
+            <Icon name="note" size={14} />
+            资料 · 笔记
+          </button>
+          <button
+            type="button"
+            className="button secondary-button nc-compact-button"
+            onClick={() => setSolutionsOpen(true)}
+            title="查看 AI 题解（Markdown + PNG 图示）"
+          >
+            <Icon name="spark" size={14} />
+            AI 题解
+            {aiSolutionNotes.length > 0 && (
+              <span className="solution-notes-count">
+                {aiSolutionNotes.length}
+              </span>
+            )}
+          </button>
           <button
             type="button"
             className="button secondary-button nc-compact-button"
@@ -631,7 +564,7 @@ export function NowCoderWorkspace({
 
       <div
         className={`lc-problem-layout nc-problem-layout ${
-          editorMaximized ? "is-editor-maximized" : ""
+          workbench.maximized ? "is-editor-maximized" : ""
         }`}
       >
         <section
@@ -810,84 +743,19 @@ export function NowCoderWorkspace({
         </section>
 
         <section className="code-workbench lc-workbench nc-workbench">
-          <div className="editor-chrome">
-            <div className="window-dots" aria-hidden="true">
-              <i />
-              <i />
-              <i />
-            </div>
-            <span className="file-tab">
-              <Icon name="code" size={14} />
-              {editorFilename(selectedLanguage)}
-            </span>
-            <span className="editor-language">
-              {selectedLanguage?.name ?? "牛客"}
-            </span>
-            <div className="editor-tools">
-              <div className="editor-zoom" role="group" aria-label="编辑区字号">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setEditorFontSize((current) =>
-                      clampFontSize(current - 1),
-                    )
-                  }
-                  disabled={editorFontSize <= MIN_EDITOR_FONT_SIZE}
-                  aria-label="缩小编辑区字号"
-                  title="缩小字号 (⌘−)"
-                >
-                  A−
-                </button>
-                <button
-                  type="button"
-                  className="editor-zoom-value"
-                  onClick={() => setEditorFontSize(DEFAULT_EDITOR_FONT_SIZE)}
-                  aria-label="重置字号"
-                  title="重置字号 (⌘0)"
-                >
-                  {Math.round(
-                    (editorFontSize / DEFAULT_EDITOR_FONT_SIZE) * 100,
-                  )}
-                  %
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setEditorFontSize((current) =>
-                      clampFontSize(current + 1),
-                    )
-                  }
-                  disabled={editorFontSize >= MAX_EDITOR_FONT_SIZE}
-                  aria-label="放大编辑区字号"
-                  title="放大字号 (⌘+)"
-                >
-                  A+
-                </button>
-              </div>
-              <button
-                type="button"
-                className={editorMaximized ? "is-active" : ""}
-                onClick={() => setEditorMaximized((current) => !current)}
-                aria-label={editorMaximized ? "还原分栏" : "放大编辑区"}
-                title={editorMaximized ? "还原分栏" : "放大编辑区"}
-              >
-                <Icon
-                  name={editorMaximized ? "minimize" : "maximize"}
-                  size={14}
-                />
-                {editorMaximized ? "还原" : "放大"}
-              </button>
-              <button
-                type="button"
-                className="editor-reset-button"
-                onClick={resetCode}
-                disabled={!detail}
-              >
-                <Icon name="reset" size={14} />
-                重置
-              </button>
-            </div>
-          </div>
+          <EditorChrome
+            fileLabel={editorFilename(selectedLanguage)}
+            languageLabel={selectedLanguage?.name ?? "牛客"}
+            fontSize={workbench.fontSize}
+            percent={workbench.percent}
+            onDecreaseFont={workbench.decreaseFont}
+            onIncreaseFont={workbench.increaseFont}
+            onResetFont={workbench.resetFont}
+            maximized={workbench.maximized}
+            onToggleMaximize={workbench.toggleMaximized}
+            onResetCode={resetCode}
+            resetDisabled={!detail}
+          />
 
           {detail ? (
             isJava && selectedLanguage ? (
@@ -896,7 +764,7 @@ export function NowCoderWorkspace({
                 value={code}
                 onChange={setCode}
                 onRun={() => void execute("run")}
-                fontSize={editorFontSize}
+                fontSize={workbench.fontSize}
                 className="nc-java-editor"
                 ariaLabel="牛客 Java 代码编辑器"
               />
@@ -915,7 +783,7 @@ export function NowCoderWorkspace({
                     void execute("run");
                   }
                 }}
-                style={{ fontSize: `${editorFontSize}px` }}
+                style={{ fontSize: `${workbench.fontSize}px` }}
                 spellCheck={false}
                 aria-label={
                   selectedLanguage
@@ -996,73 +864,73 @@ export function NowCoderWorkspace({
             </span>
           </div>
 
-          <section
-            className={`run-console lc-run-console ${
-              consoleOpen ? "is-open" : "is-collapsed"
-            }`}
-            aria-live="polite"
-          >
-            <header className="console-head">
-              <button
-                className="console-toggle"
-                type="button"
-                onClick={() => setConsoleOpen((current) => !current)}
-                aria-expanded={consoleOpen}
-                aria-controls={consoleId}
-                title={
-                  consoleOpen
-                    ? "收起运行结果 (⌘J)"
-                    : "展开运行结果 (⌘J)"
-                }
-              >
+          <RunConsole
+            id={consoleId}
+            label="NOWCODER JUDGE"
+            open={consoleOpen}
+            onToggle={() => setConsoleOpen((current) => !current)}
+            badge={
+              judge ? (
                 <span
-                  className={`console-chevron ${consoleOpen ? "is-open" : ""}`}
+                  className={`result-badge ${
+                    judge.passed
+                      ? "is-pass"
+                      : judge.passed === false
+                        ? "is-fail"
+                        : ""
+                  }`}
                 >
-                  <Icon name="chevron" size={15} />
+                  {judge.status}
                 </span>
-                <span className="console-title">
-                  <span className="console-label">NOWCODER JUDGE</span>
-                  <strong>运行结果</strong>
-                </span>
-              </button>
-              <div className="console-head-meta">
-                {judge && (
-                  <span
-                    className={`result-badge ${
-                      judge.passed
-                        ? "is-pass"
-                        : judge.passed === false
-                          ? "is-fail"
-                          : ""
-                    }`}
-                  >
-                    {judge.status}
-                  </span>
-                )}
-                <kbd className="console-shortcut">⌘J</kbd>
-              </div>
-            </header>
-            <div
-              className="console-body"
-              id={consoleId}
-              hidden={!consoleOpen}
-            >
-              {judge ? (
-                <pre className="lc-console-output">{judge.output}</pre>
-              ) : (
-                <div className="console-empty">
-                  <div>
-                    <Icon name="practice" size={21} />
-                  </div>
-                  <p>
-                    运行样例或提交后，牛客判题结果会显示在这里，并自动保存到答案记录。
-                  </p>
+              ) : null
+            }
+          >
+            {judge ? (
+              <pre className="lc-console-output">{judge.output}</pre>
+            ) : (
+              <div className="console-empty">
+                <div>
+                  <Icon name="practice" size={21} />
                 </div>
-              )}
-            </div>
-          </section>
+                <p>
+                  运行样例或提交后，牛客判题结果会显示在这里，并自动保存到答案记录。
+                </p>
+              </div>
+            )}
+          </RunConsole>
         </section>
       </div>
+
+      {materialsOpen && (
+        <MaterialsDrawer
+          problemId={problemId}
+          title={title}
+          topic={topic}
+          notes={notes}
+          video={video}
+          onSaveVideo={onSaveVideo}
+          onSaveReflection={onSaveReflection}
+          aiSolutionCount={aiSolutionNotes.length}
+          onOpenAiSolutions={() => {
+            setMaterialsOpen(false);
+            setSolutionsOpen(true);
+          }}
+          onClose={() => setMaterialsOpen(false)}
+        />
+      )}
+      {solutionsOpen && (
+        <SolutionNotesModal
+          topic={{ title }}
+          notes={aiSolutionNotes}
+          onDelete={
+            onDeleteNote
+              ? (note) => onDeleteNote(note.topicId, note.id)
+              : undefined
+          }
+          onUpdateNote={onUpdateNote}
+          onClose={() => setSolutionsOpen(false)}
+        />
+      )}
 
       {historyOpen && (
         <aside className="nc-history-popover" aria-label="牛客提交记录">

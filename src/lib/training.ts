@@ -6,6 +6,10 @@ import type {
   TopicProgress,
   TrainingSession,
 } from "../types";
+import {
+  canonicalProblemIdForTopic,
+  normalizeProblemId,
+} from "./problem-identity";
 
 export const MINUTE_MS = 60 * 1000;
 export const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -31,10 +35,22 @@ export function createTopicProgress(): TopicProgress {
 }
 
 export function getTopicProgress(
-  snapshot: AppSnapshot,
-  topicId: string,
+  snapshot: Pick<AppSnapshot, "progress">,
+  topicOrId: string | Pick<Topic, "id" | "slug">,
 ): TopicProgress {
-  return snapshot.progress[topicId] ?? createTopicProgress();
+  if (typeof topicOrId === "string") {
+    return (
+      snapshot.progress[normalizeProblemId(topicOrId)] ??
+      snapshot.progress[topicOrId] ??
+      createTopicProgress()
+    );
+  }
+  return (
+    snapshot.progress[canonicalProblemIdForTopic(topicOrId)] ??
+    snapshot.progress[topicOrId.id] ??
+    snapshot.progress[`leetcode:${topicOrId.slug ?? topicOrId.id}`] ??
+    createTopicProgress()
+  );
 }
 
 export function startOfDay(timestamp: number) {
@@ -77,7 +93,7 @@ export function getDueTopics(
 ) {
   return topicList
     .filter((topic) => {
-      const progress = getTopicProgress(snapshot, topic.id);
+      const progress = getTopicProgress(snapshot, topic);
       return (
         progress.status !== "new" &&
         progress.nextReviewAt !== null &&
@@ -85,8 +101,8 @@ export function getDueTopics(
       );
     })
     .sort((left, right) => {
-      const leftTime = getTopicProgress(snapshot, left.id).nextReviewAt ?? 0;
-      const rightTime = getTopicProgress(snapshot, right.id).nextReviewAt ?? 0;
+      const leftTime = getTopicProgress(snapshot, left).nextReviewAt ?? 0;
+      const rightTime = getTopicProgress(snapshot, right).nextReviewAt ?? 0;
       return leftTime - rightTime;
     });
 }
@@ -116,7 +132,7 @@ export function getRecommendation(
 
   const focusPatterns = snapshot.profile.focusPatterns;
   const focusedNew = topicList.find((topic) => {
-    const progress = getTopicProgress(snapshot, topic.id);
+    const progress = getTopicProgress(snapshot, topic);
     return progress.status === "new" && focusPatterns.includes(topic.patternId);
   });
   if (focusedNew) {
@@ -130,13 +146,13 @@ export function getRecommendation(
 
   const weak = topicList
     .filter((topic) => {
-      const status = getTopicProgress(snapshot, topic.id).status;
+      const status = getTopicProgress(snapshot, topic).status;
       return status === "learning" || status === "reviewing";
     })
     .sort(
       (left, right) =>
-        masteryByStatus[getTopicProgress(snapshot, left.id).status] -
-        masteryByStatus[getTopicProgress(snapshot, right.id).status],
+        masteryByStatus[getTopicProgress(snapshot, left).status] -
+        masteryByStatus[getTopicProgress(snapshot, right).status],
     )[0];
   if (weak) {
     return {
@@ -148,7 +164,7 @@ export function getRecommendation(
   }
 
   const unsolved = topicList.find(
-    (topic) => getTopicProgress(snapshot, topic.id).status === "new",
+    (topic) => getTopicProgress(snapshot, topic).status === "new",
   );
   if (unsolved) {
     return {
@@ -160,8 +176,8 @@ export function getRecommendation(
   }
 
   const leastRecent = [...topicList].sort((left, right) => {
-    const leftTime = getTopicProgress(snapshot, left.id).lastPracticedAt ?? 0;
-    const rightTime = getTopicProgress(snapshot, right.id).lastPracticedAt ?? 0;
+    const leftTime = getTopicProgress(snapshot, left).lastPracticedAt ?? 0;
+    const rightTime = getTopicProgress(snapshot, right).lastPracticedAt ?? 0;
     return leftTime - rightTime;
   })[0];
   return {
@@ -190,7 +206,7 @@ export function getReadiness(
 ): Readiness {
   const total = Math.max(1, topicList.length);
   const progressList = topicList.map((topic) =>
-    getTopicProgress(snapshot, topic.id),
+    getTopicProgress(snapshot, topic),
   );
   const mastery =
     progressList.reduce(
@@ -294,7 +310,7 @@ export function getTodayPlan(
   const reviewTopic = due[0] ?? recommendation.topic;
   const explainTopic =
     topicList.find(
-      (topic) => getTopicProgress(snapshot, topic.id).status === "mastered",
+      (topic) => getTopicProgress(snapshot, topic).status === "mastered",
     ) ??
     recommendation.topic;
   const reviewedToday = todaySessions.some(
@@ -408,13 +424,27 @@ export function getMistakePatterns(
     if (session.passed && (session.rating === "good" || session.rating === "easy")) {
       continue;
     }
-    const topic = topicList.find((item) => item.id === session.topicId);
+    const topic = topicList.find(
+      (item) =>
+        canonicalProblemIdForTopic(item) === session.topicId ||
+        item.id === session.topicId,
+    );
     if (topic) counts.set(topic.pattern, (counts.get(topic.pattern) ?? 0) + 1);
   }
   return [...counts.entries()]
     .sort((left, right) => right[1] - left[1])
     .slice(0, 3)
     .map(([pattern]) => pattern);
+}
+
+export function getLocalSolvedCount(
+  snapshot: Pick<AppSnapshot, "progress">,
+  topicList: Topic[],
+) {
+  return topicList.filter((topic) => {
+    const progress = getTopicProgress(snapshot, topic);
+    return progress.passes > 0 || progress.status === "mastered";
+  }).length;
 }
 
 export function createTrainingSession(input: {

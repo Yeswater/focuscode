@@ -11,11 +11,13 @@ import { Icon } from "./Icon";
 type VisualTutorialModalProps = {
   tutorial: VisualTutorial;
   onClose: () => void;
+  embedded?: boolean;
 };
 
 export function VisualTutorialModal({
   tutorial,
   onClose,
+  embedded = false,
 }: VisualTutorialModalProps) {
   const [chapterIndex, setChapterIndex] = useState(0);
   const [copied, setCopied] = useState(false);
@@ -25,18 +27,18 @@ export function VisualTutorialModal({
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
+    if (!embedded) document.body.style.overflow = "hidden";
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       if (drawioOpen) setDrawioOpen(false);
-      else onClose();
+      else if (!embedded) onClose();
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => {
       document.body.style.overflow = previousOverflow;
       window.removeEventListener("keydown", closeOnEscape);
     };
-  }, [drawioOpen, onClose]);
+  }, [drawioOpen, embedded, onClose]);
 
   async function copyXml() {
     try {
@@ -53,11 +55,15 @@ export function VisualTutorialModal({
   }
 
   return (
-    <div className="modal-backdrop visual-backdrop" role="presentation" onMouseDown={onClose}>
+    <div
+      className={embedded ? "visual-embedded" : "modal-backdrop visual-backdrop"}
+      role={embedded ? undefined : "presentation"}
+      onMouseDown={embedded ? undefined : onClose}
+    >
       <section
         className="visual-modal"
-        role="dialog"
-        aria-modal="true"
+        role={embedded ? undefined : "dialog"}
+        aria-modal={embedded ? undefined : true}
         aria-labelledby="visual-tutorial-title"
         onMouseDown={(event) => event.stopPropagation()}
       >
@@ -90,9 +96,11 @@ export function VisualTutorialModal({
               <Icon name="book" size={15} />
               下载 .drawio
             </button>
-            <button className="icon-button" type="button" onClick={onClose} aria-label="关闭图文教程">
-              <Icon name="close" />
-            </button>
+            {!embedded && (
+              <button className="icon-button" type="button" onClick={onClose} aria-label="关闭图文教程">
+                <Icon name="close" />
+              </button>
+            )}
           </div>
         </header>
 

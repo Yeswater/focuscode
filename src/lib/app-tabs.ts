@@ -3,12 +3,16 @@ import type { NowCoderProblemTarget } from "./nowcoder-client";
 import type {
   AppView,
   LeetCodeTarget,
-  TrainingSession,
+  ProblemSource,
+  WorkspaceMode,
 } from "../types";
+import { normalizeProblemId } from "./problem-identity";
 
 export type WorkspaceSession = {
+  problemId: string;
   topicId: string;
-  kind: TrainingSession["kind"];
+  mode: WorkspaceMode;
+  sessionKind?: "focused" | "review";
   initialStep: TrainingStep;
   key: number;
 };
@@ -19,6 +23,7 @@ export type AppLocation = {
   workspace: WorkspaceSession;
   mockActive: boolean;
   mockDuration: number;
+  problemSource?: ProblemSource;
   leetcodeTarget?: LeetCodeTarget;
   nowcoderTarget?: NowCoderProblemTarget;
   agentInstanceId?: string;
@@ -87,10 +92,13 @@ export function sameLocation(left: AppLocation, right: AppLocation) {
     left.patternSelection === right.patternSelection &&
     left.mockActive === right.mockActive &&
     left.mockDuration === right.mockDuration &&
+    left.problemSource === right.problemSource &&
     sameLeetCodeTarget(left.leetcodeTarget, right.leetcodeTarget) &&
     sameNowCoderTarget(left.nowcoderTarget, right.nowcoderTarget) &&
+    left.workspace.problemId === right.workspace.problemId &&
     left.workspace.topicId === right.workspace.topicId &&
-    left.workspace.kind === right.workspace.kind &&
+    left.workspace.mode === right.workspace.mode &&
+    left.workspace.sessionKind === right.workspace.sessionKind &&
     left.workspace.initialStep === right.workspace.initialStep &&
     left.workspace.key === right.workspace.key &&
     left.agentInstanceId === right.agentInstanceId &&
@@ -102,24 +110,14 @@ export function tabIdForLocation(location: AppLocation) {
   switch (location.view) {
     case "home":
       return "view:home";
-    case "hot200":
-      return "view:hot200";
-    case "leetcode":
-      return location.leetcodeTarget
-        ? `leetcode:problem:${location.leetcodeTarget.slug}`
-        : "leetcode:list";
-    case "nowcoder":
-      return location.nowcoderTarget
-        ? `nowcoder:problem:${location.nowcoderTarget.uuid}`
-        : "nowcoder:list";
-    case "practice":
-      return `practice:${location.workspace.kind}:${location.workspace.topicId}`;
+    case "problems":
+      return `problems:${location.problemSource ?? "leetcode"}`;
+    case "workspace":
+      return `problem:${normalizeProblemId(location.workspace.problemId)}`;
     case "mock":
       return "mock";
     case "patterns":
       return `patterns:${location.patternSelection ?? "all"}`;
-    case "library":
-      return "view:library";
     case "agent":
       return location.agentInstanceId
         ? `agent:${location.agentInstanceId}`
@@ -132,26 +130,29 @@ export function tabTitleForLocation(
   resolveTopicTitle: (topicId: string) => string,
 ) {
   const topicTitle =
-    resolveTopicTitle(location.workspace.topicId) || location.workspace.topicId;
+    resolveTopicTitle(location.workspace.topicId) ||
+    resolveTopicTitle(location.workspace.problemId) ||
+    location.workspace.topicId;
   switch (location.view) {
     case "home":
-      return "今日计划";
-    case "hot200":
-      return "Hot 200";
-    case "leetcode":
-      return location.leetcodeTarget?.title?.trim() || "LeetCode 题库";
-    case "nowcoder":
-      return location.nowcoderTarget?.title?.trim() || "牛客题库";
-    case "practice":
-      return topicTitle;
+      return "今日";
+    case "problems":
+      return location.problemSource === "nowcoder"
+        ? "牛客题库"
+        : "LeetCode 题库";
+    case "workspace":
+      return (
+        location.leetcodeTarget?.title?.trim() ||
+        location.nowcoderTarget?.title?.trim() ||
+        topicTitle ||
+        "题目"
+      );
     case "mock":
       return location.mockActive ? `模拟面试 · ${topicTitle}` : "模拟面试";
     case "patterns":
       return location.patternSelection
         ? `题型速查 · ${location.patternSelection}`
         : "题型速查";
-    case "library":
-      return "讲解工坊";
     case "agent":
       return "Agent";
   }
