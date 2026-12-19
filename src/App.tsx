@@ -3,6 +3,7 @@ import type { AgentSurface } from "./agent/surface";
 import { AgentPanel } from "./components/AgentPanel";
 import { BrandMark } from "./components/BrandMark";
 import { topics } from "./data/topics";
+import { CommandPalette } from "./components/CommandPalette";
 import { HomeView } from "./components/HomeView";
 import { Hot200View } from "./components/Hot200View";
 import { LeetCodePage } from "./components/LeetCodePage";
@@ -68,6 +69,7 @@ import {
   getTodayPlan,
 } from "./lib/training";
 import { invalidateSessionQueries } from "./lib/query-cache";
+import type { CommandAction } from "./lib/command-search";
 import type {
   AppView,
   LeetCodeTarget,
@@ -227,6 +229,8 @@ function AppContent() {
   const [settingsCategory, setSettingsCategory] =
     useState<SettingsCategory>("agent");
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchOpenRef = useRef(false);
   const [leetcodeAccount, setLeetcodeAccount] = useState<LeetCodeAccount>(
     disconnectedLeetCodeAccount,
   );
@@ -489,6 +493,33 @@ function AppContent() {
       ...locationRef.current,
       mockActive: false,
     });
+  }
+
+  function handleCommandAction(action: CommandAction) {
+    setSearchOpen(false);
+    switch (action.type) {
+      case "navigate":
+        navigate(action.view);
+        break;
+      case "practice-topic":
+        startTopic(action.topicId, "focused", "understand");
+        break;
+      case "open-pattern":
+        openPatterns(action.patternId);
+        break;
+      case "open-leetcode":
+        openLeetCodeProblem(action.target);
+        break;
+      case "open-settings":
+        openSettings();
+        break;
+      case "open-shortcuts":
+        setShortcutsOpen(true);
+        break;
+      case "toggle-sidebar":
+        setSidebarCollapsed((current) => !current);
+        break;
+    }
   }
 
   function syncPracticeStep(nextStep: TrainingStep) {
@@ -806,11 +837,33 @@ function AppContent() {
   }, []);
 
   useEffect(() => {
+    searchOpenRef.current = searchOpen;
+  }, [searchOpen]);
+
+  useEffect(() => {
     function handleGlobalShortcut(event: KeyboardEvent) {
       if (event.defaultPrevented) return;
       const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
       const modifier = event.metaKey || event.ctrlKey;
       const singlePrimaryModifier = event.metaKey !== event.ctrlKey;
+      if (
+        modifier &&
+        !event.altKey &&
+        !event.shiftKey &&
+        (event.code === "KeyK" || event.key.toLowerCase() === "k")
+      ) {
+        event.preventDefault();
+        if (event.repeat) return;
+        if (searchOpenRef.current) {
+          setSearchOpen(false);
+        } else {
+          setSettingsOpen(false);
+          setShortcutsOpen(false);
+          setSearchOpen(true);
+        }
+        return;
+      }
+      if (searchOpenRef.current) return;
       if (
         singlePrimaryModifier &&
         !event.altKey &&
@@ -1250,6 +1303,14 @@ function AppContent() {
       )}
       {shortcutsOpen && (
         <ShortcutModal onClose={() => setShortcutsOpen(false)} />
+      )}
+      {searchOpen && (
+        <CommandPalette
+          topics={topics}
+          snapshot={snapshot}
+          onSelect={handleCommandAction}
+          onClose={() => setSearchOpen(false)}
+        />
       )}
       <StorageNotice storage={storage} />
     </div>

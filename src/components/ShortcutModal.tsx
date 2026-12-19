@@ -63,6 +63,7 @@ export function ShortcutModal({ onClose }: ShortcutModalProps) {
     {
       title: "通用",
       items: [
+        { label: "搜索题目、题型与页面", combos: [[mod, "K"]] },
         { label: "打开 / 关闭设置", combos: [[mod, ","]] },
         { label: "查看快捷键", combos: [[mod, "/"]] },
       ],
