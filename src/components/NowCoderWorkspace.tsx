@@ -679,7 +679,10 @@ export function NowCoderWorkspace({
                   <div
                     className="lc-problem-html nc-problem-html"
                     dangerouslySetInnerHTML={{
-                      __html: sanitizeProblemHtml(detail.statementHtml),
+                      __html: sanitizeProblemHtml(
+                        detail.statementHtml,
+                        originalUrl,
+                      ),
                     }}
                   />
                   <p className="nc-statement-source">
