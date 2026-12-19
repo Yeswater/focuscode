@@ -438,7 +438,7 @@ export function createPlatformApp(options: PlatformAppOptions = {}) {
       tools: payload.tools,
       maxOutputTokens:
         typeof payload.maxOutputTokens === "number"
-          ? Math.max(64, Math.min(8192, Math.floor(payload.maxOutputTokens)))
+          ? Math.max(64, Math.min(16384, Math.floor(payload.maxOutputTokens)))
           : undefined,
     };
     response.status(200);

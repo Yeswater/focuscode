@@ -16,7 +16,7 @@ type OpenAiToolAccumulator = {
   arguments: string;
 };
 
-function toOpenAiMessage(message: AgentMessage) {
+function toOpenAiMessage(message: AgentMessage, includeReasoning: boolean) {
   if (message.role === "tool") {
     return {
       role: "tool",
@@ -25,7 +25,7 @@ function toOpenAiMessage(message: AgentMessage) {
     };
   }
   if (message.role === "assistant" && message.toolCalls?.length) {
-    return {
+    const payload: Record<string, unknown> = {
       role: "assistant",
       content: message.content || null,
       tool_calls: message.toolCalls.map((call) => ({
@@ -37,8 +37,22 @@ function toOpenAiMessage(message: AgentMessage) {
         },
       })),
     };
+    if (includeReasoning || message.reasoning !== undefined) {
+      payload.reasoning_content = message.reasoning ?? "";
+    }
+    return payload;
   }
-  return { role: message.role, content: message.content };
+  const payload: Record<string, unknown> = {
+    role: message.role,
+    content: message.content,
+  };
+  if (
+    message.role === "assistant" &&
+    (includeReasoning || message.reasoning !== undefined)
+  ) {
+    payload.reasoning_content = message.reasoning ?? "";
+  }
+  return payload;
 }
 
 function providerErrorMessage(raw: string, status: number) {
@@ -107,6 +121,7 @@ export function createOpenAiStreamDecoder(
     | { inputTokens?: number; outputTokens?: number }
     | undefined;
   let finalized = false;
+  let sawDoneMarker = false;
 
   function finish() {
     if (finalized) return;
@@ -131,6 +146,7 @@ export function createOpenAiStreamDecoder(
     const data = raw.trim();
     if (!data) return;
     if (data === "[DONE]") {
+      sawDoneMarker = true;
       finish();
       return;
     }
@@ -139,6 +155,9 @@ export function createOpenAiStreamDecoder(
       payload = JSON.parse(data) as Record<string, unknown>;
     } catch {
       throw new Error("模型提供方返回了无法解析的流式数据。");
+    }
+    if (payload.error !== undefined && payload.error !== null) {
+      throw new Error(providerErrorMessage(data, 200));
     }
     const rawUsage = payload.usage as
       | { prompt_tokens?: unknown; completion_tokens?: unknown }
@@ -159,6 +178,8 @@ export function createOpenAiStreamDecoder(
       | Array<{
           delta?: {
             content?: unknown;
+            reasoning_content?: unknown;
+            reasoning?: unknown;
             tool_calls?: Array<{
               index?: unknown;
               id?: unknown;
@@ -167,6 +188,8 @@ export function createOpenAiStreamDecoder(
           };
           message?: {
             content?: unknown;
+            reasoning_content?: unknown;
+            reasoning?: unknown;
             tool_calls?: Array<{
               index?: unknown;
               id?: unknown;
@@ -183,6 +206,10 @@ export function createOpenAiStreamDecoder(
     }
     const delta = choice.delta ?? choice.message;
     if (!delta) return;
+    const reasoning = delta.reasoning_content ?? delta.reasoning;
+    if (typeof reasoning === "string" && reasoning) {
+      emit({ type: "reasoning-delta", delta: reasoning });
+    }
     if (typeof delta.content === "string" && delta.content) {
       emit({ type: "text-delta", delta: delta.content });
     }
@@ -206,7 +233,12 @@ export function createOpenAiStreamDecoder(
     });
   }
 
-  return { consumeData, finish, isFinalized: () => finalized };
+  return {
+    consumeData,
+    finish,
+    isFinalized: () => finalized,
+    hasCompletionSignal: () => sawDoneMarker || finishReason !== null,
+  };
 }
 
 export async function streamOpenAiCompletion(
@@ -232,7 +264,9 @@ export async function streamOpenAiCompletion(
     },
     body: JSON.stringify({
       model: config.model,
-      messages: request.messages.map(toOpenAiMessage),
+      messages: request.messages.map((message) =>
+        toOpenAiMessage(message, config.provider === "deepseek"),
+      ),
       tools: tools.length ? tools : undefined,
       tool_choice: tools.length ? "auto" : undefined,
       stream: true,
@@ -267,6 +301,9 @@ export async function streamOpenAiCompletion(
   buffer += textDecoder.decode();
   for (const line of buffer.split("\n")) {
     if (line.startsWith("data:")) decoder.consumeData(line.slice(5));
+  }
+  if (!decoder.isFinalized() && !decoder.hasCompletionSignal()) {
+    throw new Error("模型数据流意外中断，请重试。");
   }
   decoder.finish();
 }

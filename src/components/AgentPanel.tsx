@@ -23,6 +23,7 @@ import type {
   AgentCodeProposal,
   AgentProposalStatus,
   AgentSession,
+  AgentStoredEvent,
   AgentWorkspace,
 } from "../agent/types";
 import {
@@ -207,6 +208,93 @@ function turnDiagrams(
     );
 }
 
+type IndexedStoredEvent = {
+  event: AgentStoredEvent;
+  index: number;
+};
+
+type AgentEventGroup = {
+  id: string;
+  user: IndexedStoredEvent | null;
+  items: IndexedStoredEvent[];
+  turn: Extract<AgentStoredEvent, { type: "turn" }> | null;
+  hasFinalAnswer: boolean;
+  hasQuestion: boolean;
+};
+
+function groupAgentEvents(events: AgentStoredEvent[]): AgentEventGroup[] {
+  const groups: AgentEventGroup[] = [];
+  let current: AgentEventGroup | null = null;
+  for (let index = 0; index < events.length; index += 1) {
+    const event = events[index];
+    if (event.type === "user") {
+      current = {
+        id: event.id,
+        user: { event, index },
+        items: [],
+        turn: null,
+        hasFinalAnswer: false,
+        hasQuestion: false,
+      };
+      groups.push(current);
+      continue;
+    }
+    if (!current) {
+      current = {
+        id: `preamble-${index}`,
+        user: null,
+        items: [],
+        turn: null,
+        hasFinalAnswer: false,
+        hasQuestion: false,
+      };
+      groups.push(current);
+    }
+    current.items.push({ event, index });
+    if (event.type === "turn") current.turn = event;
+    if (event.type === "question") current.hasQuestion = true;
+    if (
+      event.type === "assistant" &&
+      !event.toolCalls?.length &&
+      event.content.trim()
+    ) {
+      current.hasFinalAnswer = true;
+    }
+  }
+  return groups;
+}
+
+function isAssistantFinalAnswer(
+  event: AgentStoredEvent,
+): event is Extract<AgentStoredEvent, { type: "assistant" }> {
+  return (
+    event.type === "assistant" &&
+    !event.toolCalls?.length &&
+    Boolean(event.content.trim())
+  );
+}
+
+function isProcessItem(event: AgentStoredEvent) {
+  if (event.type === "assistant") {
+    return Boolean(event.toolCalls?.length) || Boolean(event.reasoning?.trim());
+  }
+  if (event.type === "tool") {
+    if (event.name === "ask_user") return false;
+    if (event.name === "draw_diagram" && !event.isError) return false;
+    return true;
+  }
+  return false;
+}
+
+function isVisibleOutsideProcess(event: AgentStoredEvent) {
+  if (event.type === "assistant") return isAssistantFinalAnswer(event);
+  return (
+    event.type === "diagram" ||
+    event.type === "question" ||
+    event.type === "turn"
+  );
+}
+
 function proposalBelongsToTopic(
   proposal: AgentCodeProposal,
   currentContext: AgentProblemSnapshot,
@@ -249,6 +337,10 @@ export function AgentPanel({
   );
   const [draft, setDraft] = useState("");
   const [streamingText, setStreamingText] = useState("");
+  const [streamingReasoning, setStreamingReasoning] = useState("");
+  const [openProcessGroups, setOpenProcessGroups] = useState<
+    Record<string, boolean>
+  >({});
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [proposalMessages, setProposalMessages] = useState<
@@ -277,6 +369,7 @@ export function AgentPanel({
   const lastPromptRef = useRef("");
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const messagesRef = useRef<HTMLDivElement | null>(null);
+  const liveReasoningRef = useRef<HTMLDivElement | null>(null);
   const lastContextKeyRef = useRef<string | null>(null);
   const activeWorkspaceIdRef = useRef<string | null>(activeWorkspaceId);
   activeWorkspaceIdRef.current = activeWorkspaceId;
@@ -504,7 +597,14 @@ export function AgentPanel({
     activeSession?.events.length,
     busy,
     streamingText,
+    streamingReasoning,
   ]);
+
+  useEffect(() => {
+    const element = liveReasoningRef.current;
+    if (!element) return;
+    element.scrollTop = element.scrollHeight;
+  }, [streamingReasoning]);
 
   useLayoutEffect(() => {
     const textarea = composerRef.current;
@@ -851,6 +951,7 @@ export function AgentPanel({
     setDraft("");
     setActionError(null);
     setStreamingText("");
+    setStreamingReasoning("");
     setBusy(true);
     const controller = new AbortController();
     controllerRef.current = controller;
@@ -861,10 +962,19 @@ export function AgentPanel({
         surface,
         signal: controller.signal,
         callbacks: {
-          onSession: updateSession,
+          onSession: (session) => {
+            setStreamingText("");
+            setStreamingReasoning("");
+            updateSession(session);
+          },
           onTextDelta: (delta) =>
             setStreamingText((current) => current + delta),
-          onStepStart: () => setStreamingText(""),
+          onReasoningDelta: (delta) =>
+            setStreamingReasoning((current) => current + delta),
+          onStepStart: () => {
+            setStreamingText("");
+            setStreamingReasoning("");
+          },
         },
       });
     } catch (error) {
@@ -873,6 +983,7 @@ export function AgentPanel({
       controllerRef.current = null;
       setBusy(false);
       setStreamingText("");
+      setStreamingReasoning("");
     }
   }
 
@@ -1047,6 +1158,25 @@ export function AgentPanel({
   const modalSessionCount = modalWorkspace
     ? sessionsInWorkspace(sessions, modalWorkspace.id).length
     : 0;
+  const eventGroups = activeSession
+    ? groupAgentEvents(activeSession.events)
+    : [];
+  const lastGroupId = eventGroups.at(-1)?.id ?? null;
+  const activeGroup = eventGroups.at(-1) ?? null;
+  const showStreamingBubble =
+    busy &&
+    !(
+      activeGroup?.hasFinalAnswer &&
+      !streamingText &&
+      !streamingReasoning
+    );
+
+  function toggleProcessGroup(groupId: string, currentOpen: boolean) {
+    setOpenProcessGroups((current) => ({
+      ...current,
+      [groupId]: !currentOpen,
+    }));
+  }
 
   return (
     <main className="page agent-page" aria-label="Agent">
@@ -1478,139 +1608,286 @@ export function AgentPanel({
                     </div>
                   </section>
                 )}
-              {activeSession?.events.map((event, eventIndex) => {
-                if (event.type === "user") {
-                  return (
-                    <div className="agent-message is-user" key={event.id}>
-                      <div>{event.content}</div>
-                      <small>{eventTime(event.at)}</small>
-                    </div>
-                  );
-                }
-                if (event.type === "assistant") {
-                  if (!event.content) return null;
-                  const canArchive =
-                    Boolean(onArchiveNote) && Boolean(archiveTopic);
-                  const archived = Boolean(archivedMessageIds[event.id]);
-                  return (
-                    <div
-                      className="agent-message is-assistant is-markdown"
-                      key={event.id}
-                    >
-                      <AgentMarkdown content={event.content} />
-                      <div className="agent-message-meta">
-                        <small>{eventTime(event.at)}</small>
-                        {canArchive && (
-                          <button
-                            type="button"
-                            className={`agent-archive-button ${
-                              archived ? "is-archived" : ""
-                            }`}
-                            disabled={archived}
-                            onClick={() =>
-                              openArchiveDialog(
-                                event.id,
-                                event.content,
-                                eventIndex,
-                              )
-                            }
-                            title={
-                              archived
-                                ? "已保存为这道题的 AI 题解"
-                                : "把这条回答保存为 Markdown AI 题解"
-                            }
-                          >
-                            <Icon
-                              name={archived ? "check" : "note"}
-                              size={12}
-                            />
-                            {archived ? "已保存题解" : "保存为 AI 题解"}
-                          </button>
-                        )}
+              {eventGroups.map((group) => {
+                const userEvent =
+                  group.user?.event.type === "user" ? group.user.event : null;
+                const processItems = group.items.filter(({ event }) =>
+                  isProcessItem(event),
+                );
+                const visibleItems = group.items.filter(({ event }) =>
+                  isVisibleOutsideProcess(event),
+                );
+                const toolCount = processItems.filter(
+                  ({ event }) => event.type === "tool",
+                ).length;
+                const isRunningGroup =
+                  busy &&
+                  group.id === lastGroupId &&
+                  !group.turn &&
+                  !group.hasFinalAnswer;
+                const completedWithoutAnswer =
+                  group.turn?.status === "completed" &&
+                  !group.hasFinalAnswer &&
+                  !group.hasQuestion;
+                const isSettled =
+                  !completedWithoutAnswer &&
+                  (group.hasFinalAnswer ||
+                    group.hasQuestion ||
+                    group.turn?.status === "completed" ||
+                    group.turn?.status === "waiting");
+                const processOpen =
+                  openProcessGroups[group.id] ??
+                  (isRunningGroup || !isSettled);
+                const retryPrompt = userEvent?.content || lastPromptRef.current;
+                const showInterruptedNotice =
+                  !busy &&
+                  !isRunningGroup &&
+                  !group.hasFinalAnswer &&
+                  !group.hasQuestion &&
+                  (!group.turn || completedWithoutAnswer);
+                return (
+                  <div className="agent-turn-group" key={group.id}>
+                    {userEvent && (
+                      <div className="agent-message is-user">
+                        <div>{userEvent.content}</div>
+                        <small>{eventTime(userEvent.at)}</small>
                       </div>
-                    </div>
-                  );
-                }
-                if (event.type === "diagram") {
-                  return (
-                    <DrawioDiagram
-                      key={event.id}
-                      title={event.title}
-                      xml={event.xml}
-                    />
-                  );
-                }
-                if (event.type === "tool") {
-                  if (event.name === "ask_user") return null;
-                  if (event.name === "draw_diagram" && !event.isError) return null;
-                  return (
-                    <details
-                      className={`agent-tool-card ${
-                        event.isError ? "is-error" : ""
-                      }`}
-                      key={event.id}
-                    >
-                      <summary>
-                        <span>{event.isError ? "工具失败" : "使用工具"}</span>
-                        <code>{event.name}</code>
-                      </summary>
-                      <pre>{event.content}</pre>
-                    </details>
-                  );
-                }
-                if (event.type === "question") {
-                  return (
-                    <section className="agent-question-card" key={event.id}>
-                      <span>需要你确认</span>
-                      <strong>{event.question}</strong>
-                      {event.options && event.options.length > 0 && (
-                        <div>
-                          {event.options.map((option) => (
-                            <button
-                              key={option}
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void submitPrompt(option)}
-                            >
-                              {option}
-                            </button>
-                          ))}
-                        </div>
-                      )}
-                    </section>
-                  );
-                }
-                if (event.type === "turn") {
-                  if (event.status === "failed") {
-                    return (
-                      <div
-                        className="agent-turn-notice is-error"
-                        key={event.id}
+                    )}
+                    {processItems.length > 0 && (
+                      <section
+                        className={`agent-process ${
+                          processOpen ? "is-open" : ""
+                        } ${isRunningGroup ? "is-active" : ""}`}
                       >
-                        <span>{event.error ?? "本轮生成失败"}</span>
-                        {lastPromptRef.current && (
+                        <button
+                          type="button"
+                          className="agent-process-toggle"
+                          aria-expanded={processOpen}
+                          onClick={() =>
+                            toggleProcessGroup(group.id, processOpen)
+                          }
+                        >
+                          <span className="agent-process-title">
+                            {isRunningGroup ? (
+                              <span
+                                className="agent-process-dot"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Icon name="spark" size={12} />
+                            )}
+                            <span>
+                              执行过程 ·{" "}
+                              {toolCount > 0
+                                ? `${toolCount} 次工具调用`
+                                : "思考过程"}
+                              {isRunningGroup ? " · 进行中" : ""}
+                            </span>
+                          </span>
+                          <Icon
+                            name="chevron"
+                            size={14}
+                            className="agent-process-chevron"
+                          />
+                        </button>
+                        {processOpen && (
+                          <div className="agent-process-body">
+                            {processItems.map(({ event }) => {
+                              if (event.type === "assistant") {
+                                const showContent =
+                                  Boolean(event.toolCalls?.length) &&
+                                  Boolean(event.content.trim());
+                                if (
+                                  !event.reasoning?.trim() &&
+                                  !showContent
+                                ) {
+                                  return null;
+                                }
+                                return (
+                                  <div
+                                    className="agent-process-step"
+                                    key={event.id}
+                                  >
+                                    {event.reasoning?.trim() && (
+                                      <div className="agent-reasoning-block">
+                                        <span className="agent-process-label">
+                                          思考过程
+                                        </span>
+                                        <div className="agent-reasoning-text">
+                                          {event.reasoning}
+                                        </div>
+                                      </div>
+                                    )}
+                                    {showContent && (
+                                      <div className="agent-process-reply is-markdown">
+                                        <span className="agent-process-label">
+                                          中间回复
+                                        </span>
+                                        <AgentMarkdown
+                                          content={event.content}
+                                        />
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              }
+                              if (event.type === "tool") {
+                                return (
+                                  <details
+                                    className={`agent-tool-card ${
+                                      event.isError ? "is-error" : ""
+                                    }`}
+                                    key={event.id}
+                                  >
+                                    <summary>
+                                      <span>
+                                        {event.isError
+                                          ? "工具失败"
+                                          : "使用工具"}
+                                      </span>
+                                      <code>{event.name}</code>
+                                    </summary>
+                                    <pre>{event.content}</pre>
+                                  </details>
+                                );
+                              }
+                              return null;
+                            })}
+                          </div>
+                        )}
+                      </section>
+                    )}
+                    {visibleItems.map(({ event, index }) => {
+                      if (event.type === "assistant") {
+                        if (!isAssistantFinalAnswer(event)) return null;
+                        const canArchive =
+                          Boolean(onArchiveNote) && Boolean(archiveTopic);
+                        const archived = Boolean(
+                          archivedMessageIds[event.id],
+                        );
+                        return (
+                          <div
+                            className="agent-message is-assistant is-markdown"
+                            key={event.id}
+                          >
+                            <AgentMarkdown content={event.content} />
+                            <div className="agent-message-meta">
+                              <small>{eventTime(event.at)}</small>
+                              {canArchive && (
+                                <button
+                                  type="button"
+                                  className={`agent-archive-button ${
+                                    archived ? "is-archived" : ""
+                                  }`}
+                                  disabled={archived}
+                                  onClick={() =>
+                                    openArchiveDialog(
+                                      event.id,
+                                      event.content,
+                                      index,
+                                    )
+                                  }
+                                  title={
+                                    archived
+                                      ? "已保存为这道题的 AI 题解"
+                                      : "把这条回答保存为 Markdown AI 题解"
+                                  }
+                                >
+                                  <Icon
+                                    name={archived ? "check" : "note"}
+                                    size={12}
+                                  />
+                                  {archived ? "已保存题解" : "保存为 AI 题解"}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      }
+                      if (event.type === "diagram") {
+                        return (
+                          <DrawioDiagram
+                            key={event.id}
+                            title={event.title}
+                            xml={event.xml}
+                          />
+                        );
+                      }
+                      if (event.type === "question") {
+                        return (
+                          <section
+                            className="agent-question-card"
+                            key={event.id}
+                          >
+                            <span>需要你确认</span>
+                            <strong>{event.question}</strong>
+                            {event.options && event.options.length > 0 && (
+                              <div>
+                                {event.options.map((option) => (
+                                  <button
+                                    key={option}
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() => void submitPrompt(option)}
+                                  >
+                                    {option}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </section>
+                        );
+                      }
+                      if (event.type === "turn") {
+                        if (event.status === "failed") {
+                          return (
+                            <div
+                              className="agent-turn-notice is-error"
+                              key={event.id}
+                            >
+                              <span>{event.error ?? "本轮生成失败"}</span>
+                              {retryPrompt && (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void submitPrompt(retryPrompt)}
+                                >
+                                  重试上一条
+                                </button>
+                              )}
+                            </div>
+                          );
+                        }
+                        if (event.status === "cancelled") {
+                          return (
+                            <div className="agent-turn-notice" key={event.id}>
+                              已取消本轮
+                            </div>
+                          );
+                        }
+                      }
+                      return null;
+                    })}
+                    {showInterruptedNotice && (
+                      <div className="agent-turn-notice is-error">
+                        <span>
+                          {completedWithoutAnswer
+                            ? "本轮没有生成最终回答，可能是输出被中断。"
+                            : "上一轮执行中断，未生成最终回答。"}
+                        </span>
+                        {retryPrompt && (
                           <button
                             type="button"
                             disabled={busy}
-                            onClick={() =>
-                              void submitPrompt(lastPromptRef.current)
-                            }
+                            onClick={() => void submitPrompt(retryPrompt)}
                           >
-                            重试上一条
+                            重新发送
                           </button>
                         )}
                       </div>
-                    );
-                  }
-                  if (event.status === "cancelled") {
-                    return (
-                      <div className="agent-turn-notice" key={event.id}>
-                        已取消本轮
-                      </div>
-                    );
-                  }
-                }
-                return null;
+                    )}
+                  </div>
+                );
               })}
 
               {activeSession?.proposals.map((proposal) => {
@@ -1721,12 +1998,33 @@ export function AgentPanel({
                 );
               })}
 
-              {busy && (
+              {showStreamingBubble && (
                 <div className="agent-message is-assistant is-streaming is-markdown">
+                  {streamingReasoning && (
+                    <div className="agent-live-reasoning">
+                      <div className="agent-live-reasoning-head">
+                        <span
+                          className="agent-process-dot"
+                          aria-hidden="true"
+                        />
+                        <span>思考中…</span>
+                      </div>
+                      <div
+                        className="agent-reasoning-text"
+                        ref={liveReasoningRef}
+                      >
+                        {streamingReasoning}
+                      </div>
+                    </div>
+                  )}
                   {streamingText ? (
                     <AgentMarkdown content={streamingText} />
                   ) : (
-                    <div>正在分析当前页面与训练上下文...</div>
+                    <div className="agent-stream-placeholder">
+                      {streamingReasoning
+                        ? "正在生成回答…"
+                        : "正在分析当前页面与训练上下文..."}
+                    </div>
                   )}
                   <button type="button" onClick={stopTurn}>
                     停止生成

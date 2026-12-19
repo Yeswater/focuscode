@@ -8,6 +8,7 @@ import type {
 
 type AgentModelCallbacks = {
   onTextDelta?: (delta: string) => void;
+  onReasoningDelta?: (delta: string) => void;
 };
 
 function createResult(): AgentModelResult {
@@ -27,6 +28,10 @@ function applyModelEvent(
     case "text-delta":
       result.content += event.delta;
       callbacks.onTextDelta?.(event.delta);
+      break;
+    case "reasoning-delta":
+      result.reasoning = (result.reasoning ?? "") + event.delta;
+      callbacks.onReasoningDelta?.(event.delta);
       break;
     case "tool-call":
       result.toolCalls.push(event.call);

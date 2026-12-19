@@ -22815,3 +22815,161 @@ html[data-theme="dark"] .brand-mark svg {
     min-height: 100%;
   }
 }
+
+.agent-turn-group {
+  display: flex;
+  width: 100%;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.agent-process {
+  width: 100%;
+  align-self: stretch;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface-soft);
+}
+
+.agent-process-toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.agent-process-toggle:hover {
+  color: var(--text);
+}
+
+.agent-process-title {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 7px;
+}
+
+.agent-process-title > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-process-chevron {
+  flex: 0 0 auto;
+  transition: transform 0.15s ease;
+}
+
+.agent-process.is-open .agent-process-chevron {
+  transform: rotate(180deg);
+}
+
+.agent-process-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--brand);
+  box-shadow: 0 0 0 3px var(--brand-soft);
+  animation: agent-process-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes agent-process-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.agent-process-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.agent-process-step {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent-process-label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--muted-2);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+}
+
+.agent-reasoning-block,
+.agent-process-reply {
+  min-width: 0;
+}
+
+.agent-reasoning-text {
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.agent-process-reply .agent-markdown {
+  font-size: 12.5px;
+}
+
+.agent-page .agent-process-body .agent-tool-card {
+  width: 100%;
+  align-self: stretch;
+}
+
+.agent-live-reasoning {
+  margin-bottom: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--line);
+}
+
+.agent-live-reasoning-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 800;
+}
+
+.agent-live-reasoning .agent-reasoning-text {
+  max-height: 180px;
+}
+
+.agent-stream-placeholder {
+  color: var(--muted);
+  font-size: 12.5px;
+}

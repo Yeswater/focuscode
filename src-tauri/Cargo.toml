@@ -1,6 +1,6 @@
 [package]
 name = "focuscode-desktop"
-version = "0.6.1"
+version = "0.6.2"
 description = "FocusCode algorithm interview training desktop app"
 authors = ["FocusCode"]
 edition = "2021"

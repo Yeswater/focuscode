@@ -13,6 +13,16 @@ test("stream decoder assembles text, fragmented tool arguments and usage", () =>
   const decoder = createOpenAiStreamDecoder((event) => events.push(event));
   decoder.consumeData(
     JSON.stringify({
+      choices: [
+        {
+          delta: { reasoning_content: "先确认数据范围。" },
+          finish_reason: null,
+        },
+      ],
+    }),
+  );
+  decoder.consumeData(
+    JSON.stringify({
       choices: [{ delta: { content: "先检查边界。" }, finish_reason: null }],
     }),
   );
@@ -54,6 +64,10 @@ test("stream decoder assembles text, fragmented tool arguments and usage", () =>
     },
   );
   assert.equal(events.find((event) => event.type === "text-delta")?.type, "text-delta");
+  assert.deepEqual(
+    events.find((event) => event.type === "reasoning-delta"),
+    { type: "reasoning-delta", delta: "先确认数据范围。" },
+  );
   assert.deepEqual(events.find((event) => event.type === "usage"), {
     type: "usage",
     inputTokens: 30,
@@ -113,6 +127,135 @@ test("OpenAI-compatible gateway streams SSE with backend-only credentials", asyn
     assert.deepEqual(
       events.filter((event) => event.type === "text-delta"),
       [{ type: "text-delta", delta: "你好" }],
+    );
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
+test("deepseek requests pass reasoning_content back and stream reasoning deltas", async () => {
+  let requestBody: Record<string, unknown> = {};
+  const server = createServer((request, response) => {
+    let raw = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => {
+      raw += chunk;
+    });
+    request.on("end", () => {
+      requestBody = JSON.parse(raw) as Record<string, unknown>;
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.write(
+        'data: {"choices":[{"delta":{"reasoning_content":"先推理。"},"finish_reason":null}]}\n\n',
+      );
+      response.write(
+        'data: {"choices":[{"delta":{"content":"答案在这里。"},"finish_reason":"stop"}]}\n\n',
+      );
+      response.end("data: [DONE]\n\n");
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    const events: AgentModelEvent[] = [];
+    await streamOpenAiCompletion(
+      {
+        requestId: "request-reasoning",
+        messages: [
+          { role: "user", content: "解释这题" },
+          {
+            role: "assistant",
+            content: "",
+            reasoning: "先确认题目在问什么。",
+            toolCalls: [
+              {
+                id: "call_1",
+                name: "read_problem_section",
+                arguments: '{"section":"prompt"}',
+              },
+            ],
+          },
+          {
+            role: "tool",
+            content: "题面内容",
+            toolCallId: "call_1",
+          },
+        ],
+        tools: [
+          {
+            name: "read_problem_section",
+            description: "读取题面",
+            parameters: { type: "object", properties: {} },
+          },
+        ],
+      },
+      {
+        provider: "deepseek",
+        baseUrl: `http://127.0.0.1:${address.port}/v1`,
+        model: "deepseek-flash",
+        apiKey: "secret-value",
+      },
+      (event) => events.push(event),
+    );
+    const messages = requestBody.messages as Array<Record<string, unknown>>;
+    assert.equal(messages[1]?.reasoning_content, "先确认题目在问什么。");
+    assert.deepEqual(
+      events.filter((event) => event.type === "reasoning-delta"),
+      [{ type: "reasoning-delta", delta: "先推理。" }],
+    );
+    assert.deepEqual(
+      events.filter((event) => event.type === "text-delta"),
+      [{ type: "text-delta", delta: "答案在这里。" }],
+    );
+    assert.deepEqual(events.at(-1), { type: "done", reason: "stop" });
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});
+
+test("stream decoder rejects provider error payloads and abrupt stream endings", async () => {
+  const events: AgentModelEvent[] = [];
+  const decoder = createOpenAiStreamDecoder((event) => events.push(event));
+  assert.throws(
+    () =>
+      decoder.consumeData(
+        JSON.stringify({ error: { message: "模型额度不足" } }),
+      ),
+    /模型额度不足/,
+  );
+  const server = createServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(
+        'data: {"choices":[{"delta":{"content":"说到一半"}}]}\n\n',
+      );
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    await assert.rejects(
+      streamOpenAiCompletion(
+        {
+          requestId: "request-abrupt",
+          messages: [{ role: "user", content: "你好" }],
+          tools: [],
+        },
+        {
+          provider: "custom",
+          baseUrl: `http://127.0.0.1:${address.port}/v1`,
+          model: "coach-model",
+          apiKey: "secret-value",
+        },
+        () => undefined,
+      ),
+      /意外中断/,
     );
   } finally {
     await new Promise<void>((resolve, reject) =>

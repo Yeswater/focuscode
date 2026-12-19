@@ -37,6 +37,8 @@ struct AgentMessage {
     #[serde(default)]
     tool_calls: Option<Vec<AgentToolCall>>,
     #[serde(default)]
+    reasoning: Option<String>,
+    #[serde(default)]
     tool_call_id: Option<String>,
 }
 
@@ -79,6 +81,18 @@ impl AgentModelEvent {
     fn text_delta(delta: String) -> Self {
         Self {
             event_type: "text-delta".into(),
+            delta: Some(delta),
+            call: None,
+            input_tokens: None,
+            output_tokens: None,
+            reason: None,
+            message: None,
+        }
+    }
+
+    fn reasoning_delta(delta: String) -> Self {
+        Self {
+            event_type: "reasoning-delta".into(),
             delta: Some(delta),
             call: None,
             input_tokens: None,
@@ -211,6 +225,7 @@ fn default_stored_version() -> u32 {
 
 #[derive(Debug)]
 struct ProviderConfig {
+    provider: String,
     base_url: String,
     model: String,
     api_key: String,
@@ -862,7 +877,7 @@ pub fn agent_cancel(request_id: String) {
     }
 }
 
-fn message_to_provider(message: &AgentMessage) -> Value {
+fn message_to_provider(message: &AgentMessage, include_reasoning: bool) -> Value {
     if message.role == "tool" {
         return json!({
             "role": "tool",
@@ -871,8 +886,8 @@ fn message_to_provider(message: &AgentMessage) -> Value {
         });
     }
     if message.role == "assistant" {
-        if let Some(calls) = message.tool_calls.as_ref().filter(|calls| !calls.is_empty()) {
-            return json!({
+        let mut payload = if let Some(calls) = message.tool_calls.as_ref().filter(|calls| !calls.is_empty()) {
+            json!({
                 "role": "assistant",
                 "content": if message.content.is_empty() { Value::Null } else { json!(message.content) },
                 "tool_calls": calls.iter().map(|call| json!({
@@ -883,8 +898,14 @@ fn message_to_provider(message: &AgentMessage) -> Value {
                         "arguments": call.arguments,
                     }
                 })).collect::<Vec<_>>(),
-            });
+            })
+        } else {
+            json!({ "role": "assistant", "content": message.content })
+        };
+        if include_reasoning || message.reasoning.is_some() {
+            payload["reasoning_content"] = json!(message.reasoning.as_deref().unwrap_or(""));
         }
+        return payload;
     }
     json!({ "role": message.role, "content": message.content })
 }
@@ -949,6 +970,16 @@ fn now_millis() -> u128 {
         .as_millis()
 }
 
+fn delta_reasoning_text(delta: &Value) -> Option<&str> {
+    delta.get("reasoning_content").and_then(Value::as_str).or_else(|| {
+        delta.get("reasoning").and_then(|value| {
+            value
+                .as_str()
+                .or_else(|| value.get("content").and_then(Value::as_str))
+        })
+    })
+}
+
 fn consume_provider_chunk(
     data: &str,
     calls: &mut BTreeMap<usize, ToolAccumulator>,
@@ -965,6 +996,16 @@ fn consume_provider_chunk(
     }
     let payload: Value = serde_json::from_str(trimmed)
         .map_err(|_| "模型提供方返回了无法解析的流式数据。".to_string())?;
+    if let Some(error) = payload.get("error").filter(|value| !value.is_null()) {
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .or_else(|| error.as_str())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("模型提供方返回错误。");
+        return Err(message.chars().take(500).collect());
+    }
     if let Some(raw_usage) = payload.get("usage") {
         *usage = Some((
             raw_usage.get("prompt_tokens").and_then(Value::as_u64),
@@ -985,6 +1026,14 @@ fn consume_provider_chunk(
     let Some(delta) = delta else {
         return Ok(false);
     };
+    if let Some(reasoning) = delta_reasoning_text(delta) {
+        if !reasoning.is_empty() {
+            send_event(
+                channel,
+                AgentModelEvent::reasoning_delta(reasoning.to_string()),
+            )?;
+        }
+    }
     if let Some(content) = delta.get("content").and_then(Value::as_str) {
         if !content.is_empty() {
             send_event(channel, AgentModelEvent::text_delta(content.to_string()))?;
@@ -1021,7 +1070,7 @@ fn stream_completion(
 ) -> Result<(), String> {
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(90))
+        .timeout(Duration::from_secs(300))
         .build()
         .map_err(|error| format!("创建模型 HTTP 客户端失败：{error}"))?;
     let tools: Vec<Value> = request
@@ -1038,9 +1087,14 @@ fn stream_completion(
             })
         })
         .collect();
+    let include_reasoning = config.provider == "deepseek";
     let mut body = json!({
         "model": config.model,
-        "messages": request.messages.iter().map(message_to_provider).collect::<Vec<_>>(),
+        "messages": request
+            .messages
+            .iter()
+            .map(|message| message_to_provider(message, include_reasoning))
+            .collect::<Vec<_>>(),
         "stream": true,
     });
     if !tools.is_empty() {
@@ -1048,7 +1102,7 @@ fn stream_completion(
         body["tool_choice"] = json!("auto");
     }
     if let Some(max_tokens) = request.max_output_tokens {
-        body["max_tokens"] = json!(max_tokens.clamp(64, 8192));
+        body["max_tokens"] = json!(max_tokens.clamp(64, 16384));
     }
     let response = client
         .post(format!("{}/chat/completions", config.base_url))
@@ -1056,7 +1110,13 @@ fn stream_completion(
         .header("accept", "text/event-stream")
         .json(&body)
         .send()
-        .map_err(|error| format!("连接模型提供方失败：{error}"))?;
+        .map_err(|error| {
+            if error.is_timeout() {
+                "连接模型提供方超时，请检查网络后重试。".to_string()
+            } else {
+                format!("连接模型提供方失败：{error}")
+            }
+        })?;
     let status = response.status();
     if !status.is_success() {
         let raw = response.text().unwrap_or_default();
@@ -1075,7 +1135,13 @@ fn stream_completion(
         line.clear();
         let read = reader
             .read_line(&mut line)
-            .map_err(|error| format!("读取模型数据流失败：{error}"))?;
+            .map_err(|error| {
+                if error.kind() == std::io::ErrorKind::TimedOut {
+                    "读取模型数据流超时，请重试。".to_string()
+                } else {
+                    format!("读取模型数据流失败：{error}")
+                }
+            })?;
         if read == 0 {
             break;
         }
@@ -1094,14 +1160,17 @@ fn stream_completion(
             break;
         }
     }
+    if is_cancelled(&request.request_id) {
+        return Ok(());
+    }
+    if !saw_done_marker && finish_reason.is_none() {
+        return Err("模型数据流意外中断，请重试。".into());
+    }
     finish_tool_calls(&calls, &channel)?;
     if let Some((input_tokens, output_tokens)) = usage {
         send_event(&channel, AgentModelEvent::usage(input_tokens, output_tokens))?;
     }
-    if !is_cancelled(&request.request_id) {
-        send_event(&channel, AgentModelEvent::done(finish_reason))?;
-    }
-    let _ = saw_done_marker;
+    send_event(&channel, AgentModelEvent::done(finish_reason))?;
     Ok(())
 }
 
@@ -1118,6 +1187,8 @@ pub async fn agent_complete(
     let api_key = read_api_key()?
         .ok_or_else(|| "尚未配置模型 API Key，请先在设置中填写。".to_string())?;
     let config = ProviderConfig {
+        provider: infer_provider(stored.provider.as_deref(), &stored.base_url)
+            .unwrap_or_else(|_| "deepseek".into()),
         base_url: stored.base_url,
         model: stored.model,
         api_key,
@@ -1242,13 +1313,192 @@ mod tests {
 
     #[test]
     fn converts_tool_messages_for_provider() {
-        let value = message_to_provider(&AgentMessage {
-            role: "tool".into(),
-            content: "样例通过 2/3".into(),
-            tool_calls: None,
-            tool_call_id: Some("call_1".into()),
-        });
+        let value = message_to_provider(
+            &AgentMessage {
+                role: "tool".into(),
+                content: "样例通过 2/3".into(),
+                tool_calls: None,
+                reasoning: None,
+                tool_call_id: Some("call_1".into()),
+            },
+            false,
+        );
         assert_eq!(value["role"], "tool");
         assert_eq!(value["tool_call_id"], "call_1");
+    }
+
+    #[test]
+    fn passes_reasoning_content_back_to_deepseek() {
+        let value = message_to_provider(
+            &AgentMessage {
+                role: "assistant".into(),
+                content: "".into(),
+                tool_calls: Some(vec![AgentToolCall {
+                    id: "call_1".into(),
+                    name: "read_problem_section".into(),
+                    arguments: r#"{"section":"prompt"}"#.into(),
+                }]),
+                reasoning: Some("先读取题面。".into()),
+                tool_call_id: None,
+            },
+            true,
+        );
+        assert_eq!(value["reasoning_content"], "先读取题面。");
+        assert_eq!(value["tool_calls"][0]["function"]["name"], "read_problem_section");
+
+        let legacy = message_to_provider(
+            &AgentMessage {
+                role: "assistant".into(),
+                content: "旧消息".into(),
+                tool_calls: None,
+                reasoning: None,
+                tool_call_id: None,
+            },
+            true,
+        );
+        assert_eq!(legacy["reasoning_content"], "");
+    }
+
+    #[test]
+    fn extracts_reasoning_delta_fields() {
+        assert_eq!(
+            delta_reasoning_text(&json!({ "reasoning_content": "思考" })),
+            Some("思考")
+        );
+        assert_eq!(
+            delta_reasoning_text(&json!({ "reasoning": { "content": "推理" } })),
+            Some("推理")
+        );
+        assert_eq!(delta_reasoning_text(&json!({ "content": "正文" })), None);
+    }
+
+    #[test]
+    fn streams_reasoning_and_replays_it_over_http() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::Arc;
+        use tauri::ipc::InvokeResponseBody;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request_bytes = Vec::new();
+            let mut buffer = [0u8; 4096];
+            let header_end;
+            let mut content_length = 0usize;
+            loop {
+                let read = stream.read(&mut buffer).unwrap();
+                if read == 0 {
+                    header_end = request_bytes.len();
+                    break;
+                }
+                request_bytes.extend_from_slice(&buffer[..read]);
+                if let Some(position) = request_bytes
+                    .windows(4)
+                    .position(|window| window == b"\r\n\r\n")
+                {
+                    header_end = position + 4;
+                    let headers = String::from_utf8_lossy(&request_bytes[..position]);
+                    for line in headers.lines() {
+                        if let Some(value) = line
+                            .to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                        {
+                            content_length = value.trim().parse().unwrap_or(0);
+                        }
+                    }
+                    break;
+                }
+            }
+            while request_bytes.len() < header_end + content_length {
+                let read = stream.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request_bytes.extend_from_slice(&buffer[..read]);
+            }
+            let body = String::from_utf8_lossy(&request_bytes[header_end..]).to_string();
+            let response = concat!(
+                "HTTP/1.1 200 OK\r\n",
+                "Content-Type: text/event-stream\r\n",
+                "Connection: close\r\n",
+                "\r\n",
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"先思考。\"},\"finish_reason\":null}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"答案。\"},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            stream.write_all(response.as_bytes()).unwrap();
+            body
+        });
+
+        let events: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = events.clone();
+        let channel = Channel::new(move |body| {
+            if let InvokeResponseBody::Json(text) = body {
+                sink.lock()
+                    .unwrap()
+                    .push(serde_json::from_str::<Value>(&text).unwrap());
+            }
+            Ok(())
+        });
+        let request = AgentModelRequest {
+            request_id: "stream-request-1".into(),
+            messages: vec![
+                AgentMessage {
+                    role: "user".into(),
+                    content: "解释这题".into(),
+                    tool_calls: None,
+                    reasoning: None,
+                    tool_call_id: None,
+                },
+                AgentMessage {
+                    role: "assistant".into(),
+                    content: String::new(),
+                    tool_calls: Some(vec![AgentToolCall {
+                        id: "call_1".into(),
+                        name: "read_problem_section".into(),
+                        arguments: r#"{"section":"prompt"}"#.into(),
+                    }]),
+                    reasoning: Some("先确认题目在问什么。".into()),
+                    tool_call_id: None,
+                },
+                AgentMessage {
+                    role: "tool".into(),
+                    content: "题面内容".into(),
+                    tool_calls: None,
+                    reasoning: None,
+                    tool_call_id: Some("call_1".into()),
+                },
+            ],
+            tools: vec![AgentToolDefinition {
+                name: "read_problem_section".into(),
+                description: "读取题面".into(),
+                parameters: json!({ "type": "object", "properties": {} }),
+            }],
+            max_output_tokens: Some(8192),
+        };
+        let config = ProviderConfig {
+            provider: "deepseek".into(),
+            base_url: format!("http://{address}/v1"),
+            model: "deepseek-flash".into(),
+            api_key: "test-key".into(),
+        };
+        stream_completion(request, config, channel).unwrap();
+        let captured = server.join().unwrap();
+        let payload: Value = serde_json::from_str(&captured).unwrap();
+        assert_eq!(
+            payload["messages"][1]["reasoning_content"],
+            "先确认题目在问什么。"
+        );
+        let recorded = events.lock().unwrap();
+        assert!(recorded.iter().any(|event| {
+            event["type"] == "reasoning-delta" && event["delta"] == "先思考。"
+        }));
+        assert!(recorded.iter().any(|event| {
+            event["type"] == "text-delta" && event["delta"] == "答案。"
+        }));
+        assert_eq!(recorded.last().unwrap()["type"], "done");
+        assert_eq!(recorded.last().unwrap()["reason"], "stop");
     }
 }
