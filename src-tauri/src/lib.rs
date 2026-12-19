@@ -1,4 +1,5 @@
 mod auth;
+mod credentials;
 mod java;
 mod leetcode;
 mod media;
@@ -29,6 +30,7 @@ pub fn run() {
             storage::load_legacy_snapshot,
             java::judge_java,
             leetcode::leetcode_account,
+            leetcode::leetcode_restore_session,
             leetcode::leetcode_begin_login,
             leetcode::leetcode_login_state,
             leetcode::leetcode_cancel_login,
@@ -36,6 +38,7 @@ pub fn run() {
             leetcode::leetcode_graphql,
             leetcode::leetcode_rest,
             nowcoder::nowcoder_account,
+            nowcoder::nowcoder_restore_session,
             nowcoder::nowcoder_begin_login,
             nowcoder::nowcoder_login_state,
             nowcoder::nowcoder_cancel_login,

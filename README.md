@@ -28,7 +28,7 @@
 ## 下载安装
 
 - [GitHub Releases](https://github.com/Yeswater/focuscode/releases) 提供 macOS（Apple Silicon）DMG 与 Windows（x64）EXE / MSI 安装包。
-- macOS：打开 `.dmg`，将 FocusCode 拖入 Applications。当前 macOS 包为本地开发签名（ad-hoc，未公证），首次启动若被 Gatekeeper 拦截，请右键应用选择“打开”。
+- macOS：打开 `.dmg`，将 FocusCode 拖入 Applications。发布包要求使用带 Team ID 的稳定 Apple 签名；首次启动若被 Gatekeeper 拦截，请右键应用选择“打开”。
 - Windows：运行 `*-setup.exe`（推荐）或 `.msi` 安装包。
 
 ## 快速开始
@@ -70,7 +70,7 @@ npm run diagrams
 npm run desktop:runtime   # 为当前平台准备精简 JRE、ffmpeg/ffprobe 与中文字体
 npm run desktop:check     # cargo check
 npm run desktop:dev       # 开发运行
-npm run desktop:build     # 生成可安装包，并自动固定 macOS 本机免费签名
+npm run desktop:build     # 生成可安装包；macOS 有证书时保留稳定签名，否则生成本机 ad-hoc 包
 ```
 
 `desktop:runtime` 会：
@@ -87,7 +87,7 @@ npm run desktop:build     # 生成可安装包，并自动固定 macOS 本机免
 
 1. 按 `⌘/Ctrl+,` 打开设置，在“LeetCode 账号”中点击登录。
 2. FocusCode 会打开独立的 LeetCode 官方窗口，可直接扫码或使用短信认证；应用不读取账号、密码或验证码。
-3. 登录成功后窗口自动关闭，`LEETCODE_SESSION` 与 `csrftoken` 写入操作系统凭据库（macOS Keychain、Windows Credential Manager、Linux Secret Service），下次启动自动恢复。
+3. 登录成功后窗口自动关闭，`LEETCODE_SESSION` 与 `csrftoken` 写入操作系统凭据库（macOS Keychain、Windows Credential Manager、Linux Secret Service）；启动时会静默恢复，若系统要求重新确认钥匙串权限，则显示“恢复登录”按钮，由用户主动触发一次授权。
 4. 头像、用户名与会员状态会同时显示在设置和左侧栏；退出登录会删除系统凭据并清理登录 WebView 中的 LeetCode Cookie。
 
 桌面端的题单同步、运行与提交由 Rust 命令携带系统凭据完成，Cookie 不会下发给前端页面或写入项目目录。
@@ -102,12 +102,12 @@ npm run desktop:build     # 生成可安装包，并自动固定 macOS 本机免
 
 #### macOS 钥匙串授权提示
 
-- 弹窗“FocusCode 想要使用钥匙串中的机密信息”是 macOS 对本地 Keychain 条目的访问授权，不是 LeetCode 登录失效。点“允许”只授权这一次；希望系统记住，请点“始终允许”。
-- **本机开发（免费）**：`npm run desktop:build` 会在 Tauri 构建完成后自动执行 `scripts/sign-local.mjs`，使用 ad-hoc 签名并固定 `com.focuscode.desktop` 的 Designated Requirement，再重新生成并校验 DMG。无需 Apple Developer 账号，也无需创建或信任证书。
-- 重新编译后二进制 `cdhash` 仍会变化，但 Designated Requirement 固定为 `identifier "com.focuscode.desktop"`，所以“始终允许”授权可以跨重建保留。升级到这套签名后的第一次启动若仍弹窗，点一次“始终允许”即可；之后请固定运行同一路径下安装的 `FocusCode.app`。
-- 如需只对已构建的 `.app` 重新签名并重打 DMG，可执行 `npm run desktop:resign`。
-- 原生层在当前进程内缓存已读取的会话，一次启动最多读取一次 Keychain，后续的 GraphQL / REST 请求复用内存中的会话，避免并发请求连续触发多个授权弹窗。
-- 正式对外分发仍需 Apple Developer ID Application 证书签名并公证。脚本检测到 `APPLE_SIGNING_IDENTITY`、`bundle.macOS.signingIdentity` 或现成的证书签名时会自动跳过本机重签，避免覆盖正式签名。
+- FocusCode 在启动、窗口重新聚焦、后台轮询和 Web 共享状态读取时都会**禁止 Keychain 弹出系统窗口**。已有登录凭据但当前签名尚未获得授权时，账号状态会提示“恢复登录”，不会阻塞应用启动，也不会循环重试弹窗。
+- 点击“恢复登录”后才会触发一次系统钥匙串对话框。需要长期保留授权时选择“始终允许”，之后同一签名身份的启动会静默恢复登录；选择“允许”只对当前进程生效。
+- macOS 的 Keychain 分区按代码签名身份工作：Apple 签发的 Developer ID / Apple Development 证书提供稳定的 `teamid` 分区，而 ad-hoc 签名只能使用随二进制变化的 `cdhash`。因此仅固定 `identifier` 不能跨重建复用授权。
+- `npm run desktop:build` 在检测到 `APPLE_SIGNING_IDENTITY`、`bundle.macOS.signingIdentity` 或已有稳定证书签名时保留并校验该签名；没有证书时仅生成供本地开发验证的 ad-hoc 包，并明确提示重新编译后可能再次要求授权。`npm run desktop:resign` 执行同一套校验与重签逻辑。
+- 正式 `v*` 发布必须配置仓库 Secrets `APPLE_CERTIFICATE`、`APPLE_CERTIFICATE_PASSWORD` 与 `APPLE_SIGNING_IDENTITY`（可选 `APPLE_KEYCHAIN_PASSWORD`）；未配置稳定证书时 macOS 发布构建会直接失败，避免再次产出每次重建都重复授权的安装包。对外分发仍建议使用 Developer ID Application 签名并完成 Apple 公证。
+- 从旧的 ad-hoc 条目升级到稳定证书签名后，旧 Keychain 条目仍保留原登录态。首次点击“恢复登录”并选择“始终允许”时，macOS 会把新的稳定签名身份追加到该条目的访问控制中，无需删除条目或重新登录；后续版本因此可以继续复用。
 
 GitHub Actions 工作流 `.github/workflows/desktop.yml` 提供 macOS 与 Windows 打包矩阵。推送 `v*` 标签时会自动构建安装包、生成 `SHA256SUMS.txt` 并创建 GitHub Release；也可手动触发工作流仅构建并下载产物。Windows 分支通过配置与 CI 脚本准备对应 `.exe` 运行时。
 

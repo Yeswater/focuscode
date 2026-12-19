@@ -26,6 +26,7 @@ import {
   getLeetCodeAccount,
   getLeetCodeLoginState,
   logoutLeetCode,
+  restoreLeetCodeAccount,
   type LeetCodeAccount,
 } from "./lib/leetcode-account";
 import type { NowCoderProblemTarget } from "./lib/nowcoder-client";
@@ -36,6 +37,7 @@ import {
   getNowCoderAccount,
   getNowCoderLoginState,
   logoutNowCoder,
+  restoreNowCoderAccount,
   type NowCoderAccount,
 } from "./lib/nowcoder-account";
 import { isTauriRuntime } from "./lib/runtime";
@@ -203,6 +205,7 @@ function AppContent() {
   const [leetcodeLoginMessage, setLeetcodeLoginMessage] = useState<
     string | null
   >(null);
+  const [leetcodeRestoreBusy, setLeetcodeRestoreBusy] = useState(false);
   const [nowCoderAccount, setNowCoderAccount] = useState<NowCoderAccount>(
     disconnectedNowCoderAccount,
   );
@@ -210,6 +213,7 @@ function AppContent() {
   const [nowCoderLoginMessage, setNowCoderLoginMessage] = useState<
     string | null
   >(null);
+  const [nowCoderRestoreBusy, setNowCoderRestoreBusy] = useState(false);
   const leetcodeSync = useLeetCodeSync(leetcodeAccount);
   const loginPollRef = useRef<number | null>(null);
   const loginRunRef = useRef(0);
@@ -548,6 +552,27 @@ function AppContent() {
     }, 700);
   }
 
+  async function handleRestoreLeetcode() {
+    if (leetcodeRestoreBusy) return;
+    setLeetcodeRestoreBusy(true);
+    setLeetcodeLoginMessage("正在等待系统确认已保存的 LeetCode 凭据...");
+    try {
+      const account = await restoreLeetCodeAccount();
+      setLeetcodeAccount(account);
+      setLeetcodeLoginMessage(
+        account.connected
+          ? "已恢复已保存的 LeetCode 登录。"
+          : (account.message ?? null),
+      );
+    } catch (error) {
+      setLeetcodeLoginMessage(
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      setLeetcodeRestoreBusy(false);
+    }
+  }
+
   async function handleCancelLeetcodeLogin() {
     stopLoginPolling();
     setLeetcodeLoginBusy(false);
@@ -635,6 +660,27 @@ function AppContent() {
     nowCoderLoginPollRef.current = window.setTimeout(() => {
       void poll();
     }, 700);
+  }
+
+  async function handleRestoreNowCoder() {
+    if (nowCoderRestoreBusy) return;
+    setNowCoderRestoreBusy(true);
+    setNowCoderLoginMessage("正在等待系统确认已保存的牛客凭据...");
+    try {
+      const account = await restoreNowCoderAccount();
+      setNowCoderAccount(account);
+      setNowCoderLoginMessage(
+        account.connected
+          ? "已恢复已保存的牛客登录。"
+          : (account.message ?? null),
+      );
+    } catch (error) {
+      setNowCoderLoginMessage(
+        error instanceof Error ? error.message : String(error),
+      );
+    } finally {
+      setNowCoderRestoreBusy(false);
+    }
   }
 
   async function handleCancelNowCoderLogin() {
@@ -867,8 +913,10 @@ function AppContent() {
               target={nowcoderTarget}
               account={nowCoderAccount}
               loginBusy={nowCoderLoginBusy}
+              accountRestoreBusy={nowCoderRestoreBusy}
               onBack={closeNowCoderWorkspace}
               onLogin={() => void handleLoginNowCoder()}
+              onRestore={() => void handleRestoreNowCoder()}
               onCancelLogin={() => void handleCancelNowCoderLogin()}
               onSubmission={recordSubmission}
             />
@@ -876,9 +924,11 @@ function AppContent() {
             <NowCoderPage
               account={nowCoderAccount}
               loginBusy={nowCoderLoginBusy}
+              restoreBusy={nowCoderRestoreBusy}
               loginMessage={nowCoderLoginMessage}
               onOpenProblem={openNowCoderProblem}
               onLogin={() => void handleLoginNowCoder()}
+              onRestore={() => void handleRestoreNowCoder()}
               onCancelLogin={() => void handleCancelNowCoderLogin()}
               onLogout={() => void handleLogoutNowCoder()}
             />
@@ -974,16 +1024,20 @@ function AppContent() {
           nowCoderAccount={nowCoderAccount}
           leetcodeLoginBusy={leetcodeLoginBusy}
           leetcodeLoginMessage={leetcodeLoginMessage}
+          leetcodeRestoreBusy={leetcodeRestoreBusy}
           nowCoderLoginBusy={nowCoderLoginBusy}
           nowCoderLoginMessage={nowCoderLoginMessage}
+          nowCoderRestoreBusy={nowCoderRestoreBusy}
           generatedAssetCount={storage.generatedAssetCount}
           onClose={() => setGoalOpen(false)}
           onSave={updateProfile}
           onRefreshLeetcodeAccount={refreshLeetcodeAccount}
+          onRestoreLeetcode={() => void handleRestoreLeetcode()}
           onLoginLeetcode={() => void handleLoginLeetcode()}
           onCancelLeetcodeLogin={() => void handleCancelLeetcodeLogin()}
           onLogoutLeetcode={() => void handleLogoutLeetcode()}
           onLoginNowCoder={() => void handleLoginNowCoder()}
+          onRestoreNowCoder={() => void handleRestoreNowCoder()}
           onCancelNowCoderLogin={() => void handleCancelNowCoderLogin()}
           onLogoutNowCoder={() => void handleLogoutNowCoder()}
           onClearGeneratedCache={storage.clearGeneratedCache}

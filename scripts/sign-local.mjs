@@ -14,10 +14,14 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { hasStableSigningIdentity } from "./signature-policy.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const tauriConfigPath = path.join(projectRoot, "src-tauri", "tauri.conf.json");
 const tauriConfig = JSON.parse(readFileSync(tauriConfigPath, "utf8"));
+const requireStableSigning =
+  process.argv.includes("--require-stable") ||
+  process.env.FOCUSCODE_REQUIRE_STABLE_SIGNING === "1";
 const productName = tauriConfig.productName ?? "FocusCode";
 const bundleIdentifier = tauriConfig.identifier ?? "com.focuscode.desktop";
 const appVersion = tauriConfig.version ?? "0.0.0";
@@ -65,14 +69,26 @@ function tryRun(command, args) {
   return `${result.stdout ?? ""}${result.stderr ?? ""}`;
 }
 
-function verifySignedApp(targetPath, expectedIdentifier) {
+function verifySignedApp(targetPath, expectedIdentifier, options = {}) {
   run("codesign", ["--verify", "--deep", "--strict", "--verbose=2", targetPath]);
   const details = run("codesign", ["-dvvv", targetPath]);
-  const requirements = run("codesign", ["-d", "-r-", targetPath]);
-  const expectedRequirement = `designated => identifier "${expectedIdentifier}"`;
   if (!details.includes(`Identifier=${expectedIdentifier}`)) {
     throw new Error(`签名 Identifier 不符合预期：\n${details}`);
   }
+  const stable = hasStableSigningIdentity(details);
+  if (options.requireStable) {
+    if (!stable) {
+      throw new Error(
+        `macOS 发布包缺少稳定的 Apple 签名身份（TeamIdentifier 未设置或仍为 ad-hoc）：\n${details}`,
+      );
+    }
+    return;
+  }
+  if (stable) {
+    return;
+  }
+  const requirements = run("codesign", ["-d", "-r-", targetPath]);
+  const expectedRequirement = `designated => identifier "${expectedIdentifier}"`;
   if (!requirements.includes(expectedRequirement)) {
     throw new Error(`Designated Requirement 不符合预期：\n${requirements}`);
   }
@@ -121,7 +137,7 @@ function rebuildDmg(targetAppPath) {
   return dmgPath;
 }
 
-function verifyDmg(dmgPath, expectedIdentifier) {
+function verifyDmg(dmgPath, expectedIdentifier, options = {}) {
   const mountDirectory = realpathSync(
     mkdtempSync(path.join(os.tmpdir(), "focuscode-dmg-mount-")),
   );
@@ -140,7 +156,7 @@ function verifyDmg(dmgPath, expectedIdentifier) {
     if (!existsSync(mountedAppPath)) {
       throw new Error(`DMG 中未找到 ${productName}.app。`);
     }
-    verifySignedApp(mountedAppPath, expectedIdentifier);
+    verifySignedApp(mountedAppPath, expectedIdentifier, options);
   } finally {
     if (attached) {
       const detachResult = spawnSync("hdiutil", ["detach", mountDirectory, "-quiet"], {
@@ -173,20 +189,51 @@ if (!existsSync(appPath)) {
 const configuredIdentity =
   process.env.APPLE_SIGNING_IDENTITY ?? tauriConfig.bundle?.macOS?.signingIdentity;
 if (configuredIdentity && configuredIdentity !== "-") {
-  console.log(`检测到签名身份“${configuredIdentity}”，保留现有签名，跳过本机重签。`);
+  verifySignedApp(appPath, bundleIdentifier, {
+    requireStable: true,
+  });
+  const dmgPath = resolveDmgPath();
+  if (!existsSync(dmgPath)) {
+    throw new Error(`未找到签名后的安装包：${path.relative(projectRoot, dmgPath)}`);
+  }
+  verifyDmg(dmgPath, bundleIdentifier, {
+    requireStable: true,
+  });
+  console.log(`已校验稳定签名身份“${configuredIdentity}”与安装包。`);
   process.exit(0);
 }
 
 const existingSignature = tryRun("codesign", ["-dvvv", appPath]) ?? "";
-if (!existingSignature.includes("Signature=adhoc") && existingSignature.includes("Authority=")) {
-  console.log("检测到应用已使用证书签名，保留现有签名，跳过本机重签。");
+if (hasStableSigningIdentity(existingSignature)) {
+  verifySignedApp(appPath, bundleIdentifier, {
+    requireStable: true,
+  });
+  const dmgPath = resolveDmgPath();
+  if (!existsSync(dmgPath)) {
+    throw new Error(`未找到签名后的安装包：${path.relative(projectRoot, dmgPath)}`);
+  }
+  verifyDmg(dmgPath, bundleIdentifier, {
+    requireStable: true,
+  });
+  console.log("检测到应用已使用稳定的证书签名，保留现有签名并通过校验。");
   process.exit(0);
+}
+
+if (requireStableSigning) {
+  console.error(
+    [
+      "macOS 正式发布包必须使用带 Team ID 的 Apple Development 或 Developer ID Application 签名。",
+      "请配置 APPLE_CERTIFICATE、APPLE_CERTIFICATE_PASSWORD 与 APPLE_SIGNING_IDENTITY 后重试。",
+      "ad-hoc 签名在 macOS 钥匙串中只能生成随二进制变化的 cdhash 分区，无法跨版本复用授权。",
+    ].join("\n"),
+  );
+  process.exit(1);
 }
 
 const escapedIdentifier = bundleIdentifier.replaceAll('"', '\\"');
 const explicitRequirement = `=designated => identifier "${escapedIdentifier}"`;
 
-console.log(`正在为 ${productName}.app 固定本机签名身份：${bundleIdentifier}`);
+console.log(`正在为 ${productName}.app 生成本机开发签名：${bundleIdentifier}`);
 run("xattr", ["-cr", appPath]);
 run("codesign", [
   "--force",
@@ -200,9 +247,11 @@ run("codesign", [
   appPath,
 ]);
 verifySignedApp(appPath, bundleIdentifier);
-console.log(`Designated Requirement 已固定为：designated => identifier "${bundleIdentifier}"`);
-console.log("以后重新编译仍可沿用钥匙串授权；首次使用新身份时请点一次“始终允许”。");
+console.log("已写入本机 ad-hoc 签名；该签名仅用于开发验证。");
+console.log(
+  "macOS 会按 cdhash 区分 ad-hoc 应用，重新编译后首次恢复登录仍可能需要再次确认钥匙串访问。",
+);
 
 const dmgPath = rebuildDmg(appPath);
 verifyDmg(dmgPath, bundleIdentifier);
-console.log(`安装包已更新并校验：${path.relative(projectRoot, dmgPath)}`);
+console.log(`本机开发安装包已更新并校验：${path.relative(projectRoot, dmgPath)}`);

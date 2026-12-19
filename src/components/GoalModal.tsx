@@ -13,16 +13,20 @@ type GoalModalProps = {
   nowCoderAccount: NowCoderAccount;
   leetcodeLoginBusy: boolean;
   leetcodeLoginMessage: string | null;
+  leetcodeRestoreBusy: boolean;
   nowCoderLoginBusy: boolean;
   nowCoderLoginMessage: string | null;
+  nowCoderRestoreBusy: boolean;
   generatedAssetCount: number;
   onClose: () => void;
   onSave: (profile: Partial<LearningProfile>) => void;
   onRefreshLeetcodeAccount: () => Promise<void>;
+  onRestoreLeetcode: () => void;
   onLoginLeetcode: () => void;
   onCancelLeetcodeLogin: () => void;
   onLogoutLeetcode: () => void;
   onLoginNowCoder: () => void;
+  onRestoreNowCoder: () => void;
   onCancelNowCoderLogin: () => void;
   onLogoutNowCoder: () => void;
   onClearGeneratedCache: () => Promise<void>;
@@ -44,16 +48,20 @@ export function GoalModal({
   nowCoderAccount,
   leetcodeLoginBusy,
   leetcodeLoginMessage,
+  leetcodeRestoreBusy,
   nowCoderLoginBusy,
   nowCoderLoginMessage,
+  nowCoderRestoreBusy,
   generatedAssetCount,
   onClose,
   onSave,
   onRefreshLeetcodeAccount,
+  onRestoreLeetcode,
   onLoginLeetcode,
   onCancelLeetcodeLogin,
   onLogoutLeetcode,
   onLoginNowCoder,
+  onRestoreNowCoder,
   onCancelNowCoderLogin,
   onLogoutNowCoder,
   onClearGeneratedCache,
@@ -212,7 +220,28 @@ export function GoalModal({
                     </small>
                   </div>
                 </div>
-                {!desktopLoginAvailable ? (
+                {leetcodeAccount.authorizationRequired ? (
+                  <div className="settings-account-actions">
+                    <button
+                      className="button primary-button settings-account-action"
+                      type="button"
+                      disabled={leetcodeRestoreBusy}
+                      onClick={onRestoreLeetcode}
+                    >
+                      {leetcodeRestoreBusy ? "等待系统授权..." : "恢复登录"}
+                    </button>
+                    {desktopLoginAvailable && (
+                      <button
+                        className="button secondary-button settings-account-action"
+                        type="button"
+                        disabled={leetcodeRestoreBusy}
+                        onClick={onLoginLeetcode}
+                      >
+                        重新登录
+                      </button>
+                    )}
+                  </div>
+                ) : !desktopLoginAvailable ? (
                   <form
                     className="settings-cookie-form"
                     onSubmit={connectBrowserCookie}
@@ -328,7 +357,29 @@ export function GoalModal({
                       </small>
                     </div>
                   </div>
-                  {desktopLoginAvailable &&
+                  {nowCoderAccount.authorizationRequired ? (
+                    <div className="settings-account-actions">
+                      <button
+                        className="button primary-button settings-account-action"
+                        type="button"
+                        disabled={nowCoderRestoreBusy}
+                        onClick={onRestoreNowCoder}
+                      >
+                        {nowCoderRestoreBusy ? "等待系统授权..." : "恢复登录"}
+                      </button>
+                      {desktopLoginAvailable && (
+                        <button
+                          className="button secondary-button settings-account-action"
+                          type="button"
+                          disabled={nowCoderRestoreBusy}
+                          onClick={onLoginNowCoder}
+                        >
+                          重新登录
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    desktopLoginAvailable &&
                     (nowCoderLoginBusy ? (
                       <div className="settings-account-pending">
                         <span>
@@ -354,7 +405,8 @@ export function GoalModal({
                       >
                         登录牛客
                       </button>
-                    ))}
+                    ))
+                  )}
                 </>
               )}
               {nowCoderMessage && (

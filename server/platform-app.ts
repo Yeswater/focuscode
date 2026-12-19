@@ -382,10 +382,26 @@ export function createPlatformApp(options: PlatformAppOptions = {}) {
 
   app.post("/api/logout", logoutLeetCode);
   app.post("/api/leetcode/logout", logoutLeetCode);
+  app.post("/api/leetcode/restore", async (_request, response) => {
+    try {
+      const account = await runAction("leetcode_restore_session");
+      response.json({ ok: true, account });
+    } catch (error) {
+      actionError(response, error, 400);
+    }
+  });
 
   app.post("/api/nowcoder/logout", async (_request, response) => {
     try {
       const account = await runAction("nowcoder_logout");
+      response.json({ ok: true, account });
+    } catch (error) {
+      actionError(response, error, 400);
+    }
+  });
+  app.post("/api/nowcoder/restore", async (_request, response) => {
+    try {
+      const account = await runAction("nowcoder_restore_session");
       response.json({ ok: true, account });
     } catch (error) {
       actionError(response, error, 400);

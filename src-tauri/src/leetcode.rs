@@ -1,4 +1,4 @@
-use keyring::{Entry, Error as KeyringError};
+use crate::credentials::{self, CredentialError, KeychainAccess};
 use reqwest::blocking::Client;
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,7 @@ pub struct LeetCodeAccount {
     user_slug: Option<String>,
     is_premium: bool,
     message: Option<String>,
+    authorization_required: bool,
 }
 
 impl LeetCodeAccount {
@@ -57,6 +58,16 @@ impl LeetCodeAccount {
             user_slug: None,
             is_premium: false,
             message,
+            authorization_required: false,
+        }
+    }
+
+    fn authorization_required() -> Self {
+        Self {
+            authorization_required: true,
+            ..Self::disconnected(Some(
+                "系统需要确认访问已保存的 LeetCode 登录凭据，请点击“恢复登录”。".into(),
+            ))
         }
     }
 
@@ -68,6 +79,7 @@ impl LeetCodeAccount {
             user_slug: profile.user_slug,
             is_premium: profile.is_premium,
             message,
+            authorization_required: false,
         }
     }
 }
@@ -89,6 +101,13 @@ enum AuthCheck {
 enum SessionCache {
     Empty,
     Session(StoredSession),
+    AuthorizationRequired,
+}
+
+enum SessionLoad {
+    Empty,
+    Session(StoredSession),
+    AuthorizationRequired,
 }
 
 fn session_cache() -> &'static Mutex<Option<SessionCache>> {
@@ -110,55 +129,54 @@ fn operation_lock() -> Result<std::sync::MutexGuard<'static, ()>, String> {
         .map_err(|_| "LeetCode 认证服务忙，请稍后重试。".to_string())
 }
 
-fn keyring_entry() -> Result<Entry, String> {
-    Entry::new(KEYRING_SERVICE, KEYRING_USER)
-        .map_err(|error| format!("无法访问系统凭据库：{error}"))
-}
-
-fn load_session() -> Result<Option<StoredSession>, String> {
+fn load_session(access: KeychainAccess) -> Result<SessionLoad, String> {
     let mut cache = lock_session_cache()?;
-    if let Some(cached) = cache.as_ref() {
-        return Ok(match cached {
-            SessionCache::Empty => None,
-            SessionCache::Session(session) => Some(session.clone()),
-        });
+    if access == KeychainAccess::Background {
+        if let Some(cached) = cache.as_ref() {
+            return Ok(match cached {
+                SessionCache::Empty => SessionLoad::Empty,
+                SessionCache::Session(session) => SessionLoad::Session(session.clone()),
+                SessionCache::AuthorizationRequired => SessionLoad::AuthorizationRequired,
+            });
+        }
     }
-    let entry = keyring_entry()?;
-    let loaded = match entry.get_password() {
-        Ok(raw) => match serde_json::from_str::<StoredSession>(&raw) {
-            Ok(session) if !session.session.is_empty() && !session.csrf.is_empty() => Some(session),
+    let loaded = match credentials::read(KEYRING_SERVICE, KEYRING_USER, access) {
+        Ok(Some(raw)) => match serde_json::from_str::<StoredSession>(&raw) {
+            Ok(session) if !session.session.is_empty() && !session.csrf.is_empty() => {
+                SessionLoad::Session(session)
+            }
             _ => {
-                let _ = entry.delete_credential();
-                None
+                let _ = credentials::delete(KEYRING_SERVICE, KEYRING_USER, access);
+                SessionLoad::Empty
             }
         },
-        Err(KeyringError::NoEntry) => None,
+        Ok(None) => SessionLoad::Empty,
+        Err(CredentialError::AuthorizationRequired) => {
+            *cache = Some(SessionCache::AuthorizationRequired);
+            return Ok(SessionLoad::AuthorizationRequired);
+        }
         Err(error) => return Err(format!("读取 LeetCode 登录凭据失败：{error}")),
     };
     *cache = Some(match &loaded {
-        Some(session) => SessionCache::Session(session.clone()),
-        None => SessionCache::Empty,
+        SessionLoad::Empty => SessionCache::Empty,
+        SessionLoad::Session(session) => SessionCache::Session(session.clone()),
+        SessionLoad::AuthorizationRequired => SessionCache::AuthorizationRequired,
     });
     Ok(loaded)
 }
 
-fn save_session(session: &StoredSession) -> Result<(), String> {
-    let entry = keyring_entry()?;
+fn save_session(session: &StoredSession, access: KeychainAccess) -> Result<(), String> {
     let raw = serde_json::to_string(session)
         .map_err(|error| format!("序列化 LeetCode 登录凭据失败：{error}"))?;
-    entry
-        .set_password(&raw)
+    credentials::write(KEYRING_SERVICE, KEYRING_USER, &raw, access)
         .map_err(|error| format!("保存 LeetCode 登录凭据失败：{error}"))?;
     *lock_session_cache()? = Some(SessionCache::Session(session.clone()));
     Ok(())
 }
 
-fn delete_session() -> Result<(), String> {
-    let entry = keyring_entry()?;
-    match entry.delete_credential() {
-        Ok(()) | Err(KeyringError::NoEntry) => {}
-        Err(error) => return Err(format!("清除 LeetCode 登录凭据失败：{error}")),
-    }
+fn delete_session(access: KeychainAccess) -> Result<(), String> {
+    credentials::delete(KEYRING_SERVICE, KEYRING_USER, access)
+        .map_err(|error| format!("清除 LeetCode 登录凭据失败：{error}"))?;
     *lock_session_cache()? = Some(SessionCache::Empty);
     Ok(())
 }
@@ -281,20 +299,22 @@ fn check_session(session: &StoredSession) -> AuthCheck {
     })
 }
 
-fn load_account() -> Result<LeetCodeAccount, String> {
-    let Some(mut session) = load_session()? else {
-        return Ok(LeetCodeAccount::disconnected(None));
+fn load_account(access: KeychainAccess) -> Result<LeetCodeAccount, String> {
+    let mut session = match load_session(access)? {
+        SessionLoad::Session(session) => session,
+        SessionLoad::Empty => return Ok(LeetCodeAccount::disconnected(None)),
+        SessionLoad::AuthorizationRequired => return Ok(LeetCodeAccount::authorization_required()),
     };
     match check_session(&session) {
         AuthCheck::SignedIn(profile) => {
             if session.profile.as_ref() != Some(&profile) {
                 session.profile = Some(profile.clone());
-                let _ = save_session(&session);
+                let _ = save_session(&session, access);
             }
             Ok(LeetCodeAccount::connected(profile, None))
         }
         AuthCheck::SignedOut => {
-            let _ = delete_session();
+            let _ = delete_session(access);
             Ok(LeetCodeAccount::disconnected(Some(
                 "LeetCode 登录已过期，请重新登录。".into(),
             )))
@@ -313,13 +333,20 @@ fn load_account() -> Result<LeetCodeAccount, String> {
 }
 
 fn cached_account() -> LeetCodeAccount {
-    match load_session() {
-        Ok(Some(session)) => match session.profile {
+    let cached = lock_session_cache()
+        .ok()
+        .and_then(|cache| match cache.as_ref() {
+            Some(SessionCache::Session(session)) => Some(SessionCache::Session(session.clone())),
+            Some(SessionCache::AuthorizationRequired) => Some(SessionCache::AuthorizationRequired),
+            _ => None,
+        });
+    match cached {
+        Some(SessionCache::Session(session)) => match session.profile {
             Some(profile) => LeetCodeAccount::connected(profile, None),
             None => LeetCodeAccount::disconnected(None),
         },
-        Ok(None) => LeetCodeAccount::disconnected(None),
-        Err(error) => LeetCodeAccount::disconnected(Some(error)),
+        Some(SessionCache::AuthorizationRequired) => LeetCodeAccount::authorization_required(),
+        _ => LeetCodeAccount::disconnected(None),
     }
 }
 
@@ -352,10 +379,15 @@ fn parse_leetcode_cookie(raw: &str) -> Result<(String, String), String> {
 
 pub fn service_account() -> Result<LeetCodeAccount, String> {
     let _guard = operation_lock()?;
-    load_account()
+    load_account(KeychainAccess::Background)
 }
 
-pub fn service_import_cookie(raw: &str) -> Result<LeetCodeAccount, String> {
+pub fn service_restore_session() -> Result<LeetCodeAccount, String> {
+    let _guard = operation_lock()?;
+    load_account(KeychainAccess::Interactive)
+}
+
+fn import_cookie(raw: &str, access: KeychainAccess) -> Result<LeetCodeAccount, String> {
     let _guard = operation_lock()?;
     let (session, csrf) = parse_leetcode_cookie(raw)?;
     let candidate = StoredSession {
@@ -370,7 +402,7 @@ pub fn service_import_cookie(raw: &str) -> Result<LeetCodeAccount, String> {
                 csrf,
                 profile: Some(profile.clone()),
             };
-            save_session(&stored)?;
+            save_session(&stored, access)?;
             Ok(LeetCodeAccount::connected(profile, None))
         }
         AuthCheck::SignedOut => Err("LeetCode 会话未登录或已过期。".into()),
@@ -378,9 +410,13 @@ pub fn service_import_cookie(raw: &str) -> Result<LeetCodeAccount, String> {
     }
 }
 
+pub fn service_import_cookie(raw: &str) -> Result<LeetCodeAccount, String> {
+    import_cookie(raw, KeychainAccess::Interactive)
+}
+
 pub fn service_logout() -> Result<LeetCodeAccount, String> {
     let _guard = operation_lock()?;
-    delete_session()?;
+    delete_session(KeychainAccess::Interactive)?;
     Ok(LeetCodeAccount::disconnected(None))
 }
 
@@ -396,7 +432,13 @@ pub fn service_graphql(
     if !variables.is_object() {
         return Err("LeetCode GraphQL 变量必须是对象。".into());
     }
-    let session = load_session()?;
+    let session = match load_session(KeychainAccess::Background)? {
+        SessionLoad::Session(session) => Some(session),
+        SessionLoad::AuthorizationRequired => {
+            return Err("请先恢复已保存的 LeetCode 登录凭据。".into())
+        }
+        SessionLoad::Empty => None,
+    };
     graphql_request(session.as_ref(), query, variables, endpoint)
 }
 
@@ -452,7 +494,13 @@ pub fn service_rest(
     if !rest_path_allowed(pathname, method) {
         return Err("该 LeetCode 请求能力不在白名单内。".into());
     }
-    let session = load_session()?.ok_or_else(|| "尚未登录 LeetCode。".to_string())?;
+    let session = match load_session(KeychainAccess::Background)? {
+        SessionLoad::Session(session) => session,
+        SessionLoad::AuthorizationRequired => {
+            return Err("请先恢复已保存的 LeetCode 登录凭据。".into())
+        }
+        SessionLoad::Empty => return Err("尚未登录 LeetCode。".to_string()),
+    };
     rest_request(&session, pathname, method, body)
 }
 
@@ -477,7 +525,7 @@ pub fn migrate_legacy_file(path: &Path) -> Result<bool, String> {
         return Err("旧版 LeetCode 凭据文件缺少会话字段。".into());
     }
     let cookie = format!("csrftoken={csrf}; LEETCODE_SESSION={session}");
-    service_import_cookie(&cookie)?;
+    import_cookie(&cookie, KeychainAccess::Background)?;
     match fs::remove_file(path) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -572,6 +620,13 @@ pub async fn leetcode_account() -> Result<LeetCodeAccount, String> {
 }
 
 #[tauri::command]
+pub async fn leetcode_restore_session() -> Result<LeetCodeAccount, String> {
+    tauri::async_runtime::spawn_blocking(service_restore_session)
+        .await
+        .map_err(join_error)?
+}
+
+#[tauri::command]
 pub async fn leetcode_begin_login(app: AppHandle) -> Result<(), String> {
     reset_login_probe();
     if let Some(window) = app.get_webview_window(LOGIN_WINDOW_LABEL) {
@@ -586,9 +641,10 @@ pub async fn leetcode_begin_login(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn leetcode_login_state(app: AppHandle) -> Result<LeetCodeLoginState, String> {
     let Some(window) = app.get_webview_window(LOGIN_WINDOW_LABEL) else {
-        let account = tauri::async_runtime::spawn_blocking(load_account)
-            .await
-            .map_err(join_error)??;
+        let account =
+            tauri::async_runtime::spawn_blocking(|| load_account(KeychainAccess::Background))
+                .await
+                .map_err(join_error)??;
         return Ok(LeetCodeLoginState {
             account,
             window_open: false,
@@ -648,10 +704,10 @@ pub async fn leetcode_login_state(app: AppHandle) -> Result<LeetCodeLoginState, 
             };
             tauri::async_runtime::spawn_blocking(move || {
                 let _guard = operation_lock()?;
-                save_session(&stored)
+                save_session(&stored, KeychainAccess::Interactive)
             })
-                .await
-                .map_err(join_error)??;
+            .await
+            .map_err(join_error)??;
             reset_login_probe();
             let _ = window.close();
             Ok(LeetCodeLoginState {

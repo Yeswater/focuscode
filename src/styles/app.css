@@ -13561,6 +13561,14 @@ select {
   gap: 8px;
 }
 
+.settings-account-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
 .settings-account-pending > span {
   display: inline-flex;
   align-items: center;

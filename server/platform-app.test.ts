@@ -73,6 +73,17 @@ class FakeAuthBackend implements AuthBackend {
           userSlug: null,
           isPremium: false,
           message: null,
+          authorizationRequired: false,
+        };
+      case "leetcode_restore_session":
+        return this.store.leetcode?.account ?? {
+          connected: false,
+          username: null,
+          avatar: null,
+          userSlug: null,
+          isPremium: false,
+          message: "需要确认钥匙串访问权限",
+          authorizationRequired: true,
         };
       case "leetcode_import_session": {
         if (this.failImport) throw new AuthServiceError("测试导入失败");
@@ -86,6 +97,7 @@ class FakeAuthBackend implements AuthBackend {
           userSlug: "alice",
           isPremium: false,
           message: null,
+          authorizationRequired: false,
         };
         this.store.leetcode = {
           rawCredential: payload.cookie,
@@ -119,6 +131,17 @@ class FakeAuthBackend implements AuthBackend {
           userId: null,
           isMember: false,
           message: null,
+          authorizationRequired: false,
+        };
+      case "nowcoder_restore_session":
+        return this.store.nowcoder ?? {
+          connected: false,
+          username: null,
+          avatar: null,
+          userId: null,
+          isMember: false,
+          message: "需要确认钥匙串访问权限",
+          authorizationRequired: true,
         };
       case "nowcoder_logout":
         this.store.nowcoder = null;
@@ -129,6 +152,7 @@ class FakeAuthBackend implements AuthBackend {
           userId: null,
           isMember: false,
           message: null,
+          authorizationRequired: false,
         };
       case "nowcoder_read":
         if (
@@ -349,6 +373,26 @@ test("LeetCode 与牛客登录态通过共享服务双向同步，退出立即�
     assert.equal(healthPayload.leetcode.connected, false);
     assert.equal(healthPayload.nowcoder.connected, true);
     assert.equal(healthPayload.nowcoder.username, "bob");
+    fake.store.nowcoder = {
+      ...fake.store.nowcoder,
+      authorizationRequired: true,
+      message: "需要确认钥匙串访问权限",
+    };
+    const restoreNowCoder = await fetch(
+      `${server.baseUrl}/api/nowcoder/restore`,
+      {
+        method: "POST",
+        headers: authHeaders(session),
+        body: "{}",
+      },
+    );
+    assert.equal(restoreNowCoder.status, 200);
+    assert.equal(fake.calls.at(-1)?.action, "nowcoder_restore_session");
+    fake.store.nowcoder = {
+      ...fake.store.nowcoder,
+      authorizationRequired: false,
+      message: null,
+    };
 
     const secretSession = "sensitive-session-value";
     const secretCsrf = "sensitive-csrf-value";
@@ -376,6 +420,16 @@ test("LeetCode 与牛客登录态通过共享服务双向同步，退出立即�
     assert.equal(healthText.includes(secretCsrf), false);
     assert.equal(healthPayload.leetcode.connected, true);
     assert.equal(healthPayload.leetcode.username, "alice");
+    const restoreLeetCode = await fetch(
+      `${server.baseUrl}/api/leetcode/restore`,
+      {
+        method: "POST",
+        headers: authHeaders(session),
+        body: "{}",
+      },
+    );
+    assert.equal(restoreLeetCode.status, 200);
+    assert.equal(fake.calls.at(-1)?.action, "leetcode_restore_session");
 
     const favorite = await fetch(`${server.baseUrl}/api/nowcoder/read`, {
       method: "POST",

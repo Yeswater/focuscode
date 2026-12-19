@@ -8,6 +8,7 @@ export type NowCoderAccount = {
   userId: number | null;
   isMember: boolean;
   message?: string | null;
+  authorizationRequired: boolean;
 };
 
 export type NowCoderLoginState = {
@@ -40,6 +41,7 @@ function normalizeAccount(payload: Partial<NowCoderAccount>): NowCoderAccount {
       typeof payload.message === "string" && payload.message
         ? payload.message
         : null,
+    authorizationRequired: Boolean(payload.authorizationRequired),
   };
 }
 
@@ -53,6 +55,7 @@ export function disconnectedNowCoderAccount(
     userId: null,
     isMember: false,
     message,
+    authorizationRequired: false,
   };
 }
 
@@ -82,6 +85,20 @@ export async function getNowCoderAccount(): Promise<NowCoderAccount> {
       "浏览器预览未连接本机代理；启动桌面应用后可复用牛客登录状态。",
     );
   }
+}
+
+export async function restoreNowCoderAccount(): Promise<NowCoderAccount> {
+  if (isTauriRuntime()) {
+    const payload = await invokeNative<Partial<NowCoderAccount>>(
+      "nowcoder_restore_session",
+    );
+    return normalizeAccount(payload);
+  }
+  const payload = await proxyPost<{ account?: Partial<NowCoderAccount> }>(
+    "/api/nowcoder/restore",
+    {},
+  );
+  return normalizeAccount(payload.account ?? {});
 }
 
 export async function beginNowCoderLogin() {

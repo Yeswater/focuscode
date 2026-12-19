@@ -25,9 +25,11 @@ import { Icon } from "./Icon";
 type NowCoderPageProps = {
   account: NowCoderAccount;
   loginBusy: boolean;
+  restoreBusy: boolean;
   loginMessage: string | null;
   onOpenProblem: (target: NowCoderProblemTarget) => void;
   onLogin: () => void;
+  onRestore: () => void;
   onCancelLogin: () => void;
   onLogout: () => void | Promise<void>;
 };
@@ -68,9 +70,11 @@ function knowledgeSectionTitle(topic: NowCoderTopic | null) {
 export function NowCoderPage({
   account,
   loginBusy,
+  restoreBusy,
   loginMessage,
   onOpenProblem,
   onLogin,
+  onRestore,
   onCancelLogin,
   onLogout,
 }: NowCoderPageProps) {
@@ -423,9 +427,24 @@ export function NowCoderPage({
               }
             >
               {loginMessage ??
-                "官方网页扫码或短信登录，同步做题状态、提交记录与收藏"}
+                (account.authorizationRequired
+                  ? "已保存的登录凭据需要系统授权确认"
+                  : "官方网页扫码或短信登录，同步做题状态、提交记录与收藏")}
             </span>
-            {loginBusy ? (
+            {account.authorizationRequired ? (
+              <>
+                <button
+                  type="button"
+                  disabled={restoreBusy}
+                  onClick={onRestore}
+                >
+                  {restoreBusy ? "等待系统授权..." : "恢复登录"}
+                </button>
+                <button type="button" disabled={restoreBusy} onClick={onLogin}>
+                  重新登录
+                </button>
+              </>
+            ) : loginBusy ? (
               <button type="button" onClick={onCancelLogin}>
                 取消登录
               </button>

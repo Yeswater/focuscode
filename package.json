@@ -9,7 +9,7 @@
     "proxy": "tsx server/platform.ts",
     "preview": "vite preview --host",
     "typecheck": "tsc -b --pretty false",
-    "test": "tsx --test src/lib/*.test.ts server/*.test.ts",
+    "test": "tsx --test src/lib/*.test.ts server/*.test.ts scripts/*.test.mjs",
     "diagrams": "tsx scripts/export-diagrams.ts",
     "mcp": "tsx server/mcp.ts",
     "smoke": "node scripts/smoke.mjs",

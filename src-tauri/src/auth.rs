@@ -171,6 +171,8 @@ fn dispatch(action: &str, payload: Value) -> Result<Value, String> {
     match action {
         "leetcode_account" => serde_json::to_value(leetcode::service_account()?)
             .map_err(|error| format!("序列化 LeetCode 账号失败：{error}")),
+        "leetcode_restore_session" => serde_json::to_value(leetcode::service_restore_session()?)
+            .map_err(|error| format!("序列化 LeetCode 账号失败：{error}")),
         "leetcode_import_session" => {
             let cookie = payload_string(&payload, "cookie")?;
             serde_json::to_value(leetcode::service_import_cookie(cookie)?)
@@ -205,6 +207,8 @@ fn dispatch(action: &str, payload: Value) -> Result<Value, String> {
             leetcode::service_rest(pathname, method, body)
         }
         "nowcoder_account" => serde_json::to_value(nowcoder::service_account()?)
+            .map_err(|error| format!("序列化牛客账号失败：{error}")),
+        "nowcoder_restore_session" => serde_json::to_value(nowcoder::service_restore_session()?)
             .map_err(|error| format!("序列化牛客账号失败：{error}")),
         "nowcoder_logout" => {
             let account = nowcoder::service_logout()?;

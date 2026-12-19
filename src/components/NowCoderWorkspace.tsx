@@ -30,8 +30,10 @@ type NowCoderWorkspaceProps = {
   target: NowCoderProblemTarget;
   account: NowCoderAccount;
   loginBusy: boolean;
+  accountRestoreBusy: boolean;
   onBack: () => void;
   onLogin: () => void;
+  onRestore: () => void;
   onCancelLogin: () => void;
   onSubmission?: (input: Omit<Submission, "id" | "createdAt">) => void;
 };
@@ -105,8 +107,10 @@ export function NowCoderWorkspace({
   target,
   account,
   loginBusy,
+  accountRestoreBusy,
   onBack,
   onLogin,
+  onRestore,
   onCancelLogin,
   onSubmission,
 }: NowCoderWorkspaceProps) {
@@ -476,17 +480,38 @@ export function NowCoderWorkspace({
         </div>
 
         <div className="practice-tools nc-practice-tools">
-          {!account.connected && (
-            <button
-              className="button primary-button nc-compact-button"
-              type="button"
-              disabled={loginBusy}
-              onClick={loginBusy ? onCancelLogin : onLogin}
-              title="打开牛客官方登录窗口"
-            >
-              {loginBusy ? "等待登录..." : "登录牛客"}
-            </button>
-          )}
+          {!account.connected &&
+            (account.authorizationRequired ? (
+              <>
+                <button
+                  className="button primary-button nc-compact-button"
+                  type="button"
+                  disabled={accountRestoreBusy}
+                  onClick={onRestore}
+                  title="授权 FocusCode 读取系统凭据库中的牛客登录"
+                >
+                  {accountRestoreBusy ? "等待系统授权..." : "恢复登录"}
+                </button>
+                <button
+                  className="button secondary-button nc-compact-button"
+                  type="button"
+                  disabled={loginBusy}
+                  onClick={onLogin}
+                >
+                  重新登录
+                </button>
+              </>
+            ) : (
+              <button
+                className="button primary-button nc-compact-button"
+                type="button"
+                disabled={loginBusy}
+                onClick={loginBusy ? onCancelLogin : onLogin}
+                title="打开牛客官方登录窗口"
+              >
+                {loginBusy ? "等待登录..." : "登录牛客"}
+              </button>
+            ))}
           <button
             type="button"
             className="button secondary-button nc-compact-button"

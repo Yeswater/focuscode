@@ -44,7 +44,25 @@ jobs:
           workspaces: "src-tauri -> target"
       - run: npm ci
       - run: npm run desktop:runtime
-      - run: npm run desktop:build
+      - name: Build desktop bundle
+        if: runner.os != 'macOS'
+        run: npm run desktop:build
+      - name: Build signed macOS bundle
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_KEYCHAIN_PASSWORD: ${{ secrets.APPLE_KEYCHAIN_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "${APPLE_CERTIFICATE:-}" ]; then
+            unset APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_KEYCHAIN_PASSWORD
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            export FOCUSCODE_REQUIRE_STABLE_SIGNING=1
+          fi
+          npm run desktop:build
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
@@ -86,6 +104,6 @@ jobs:
           gh release create "${GITHUB_REF_NAME}" "${assets[@]}" \
             --repo "${GITHUB_REPOSITORY}" \
             --title "FocusCode ${GITHUB_REF_NAME}" \
-            --notes $'### 安装说明\n\n- **macOS（Apple Silicon）**：打开 `.dmg`，将 FocusCode 拖入 Applications。当前 macOS 包为本地开发签名（ad-hoc，未公证），首次启动若被 Gatekeeper 拦截，请右键应用选择“打开”。\n- **Windows（x64）**：运行 `*-setup.exe`（推荐）或安装 `.msi`。\n- 安装包内置精简 Java 21 运行时与 ffmpeg，无需另装环境。\n- 下载后可用 `SHA256SUMS.txt` 校验文件。' \
+            --notes $'### 安装说明\n\n- **macOS（Apple Silicon）**：打开 `.dmg`，将 FocusCode 拖入 Applications。macOS 发布包必须使用带 Team ID 的稳定 Apple 签名；首次打开若被 Gatekeeper 拦截，请右键应用选择“打开”。\n- **Windows（x64）**：运行 `*-setup.exe`（推荐）或安装 `.msi`。\n- 安装包内置精简 Java 21 运行时与 ffmpeg，无需另装环境。\n- 下载后可用 `SHA256SUMS.txt` 校验文件。' \
             --generate-notes \
             --verify-tag
