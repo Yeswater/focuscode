@@ -5,6 +5,10 @@ import {
   collectPatternAiSolutions,
   countPatternAiSolutions,
 } from "../lib/pattern-solutions";
+import {
+  solutionGenerationContextFromTopic,
+  type SolutionGenerationHandler,
+} from "../lib/solution-generator";
 import { collectAiSolutionNotes } from "../lib/solution-notes";
 import type { ArchivedSolutionNote, Topic } from "../types";
 import { Icon } from "./Icon";
@@ -17,6 +21,7 @@ type PatternsViewProps = {
   onPractice: (topicId: string) => void;
   onUpdateArchivedNote?: (note: ArchivedSolutionNote) => void;
   onDeleteArchivedNote?: (topicId: string, noteId: string) => void;
+  onGenerateSolution?: SolutionGenerationHandler;
 };
 
 function formatSolutionDate(timestamp: number) {
@@ -33,6 +38,7 @@ export function PatternsView({
   onPractice,
   onUpdateArchivedNote,
   onDeleteArchivedNote,
+  onGenerateSolution,
 }: PatternsViewProps) {
   const [selectedId, setSelectedId] = useState(
     initialPatternId ?? patterns[0].id,
@@ -97,6 +103,13 @@ export function PatternsView({
           )
         : [],
     [archivedNotes, solutionTargetTopic],
+  );
+  const solutionGenerationSource = useMemo(
+    () =>
+      solutionTargetTopic
+        ? solutionGenerationContextFromTopic(solutionTargetTopic)
+        : null,
+    [solutionTargetTopic],
   );
 
   async function copyTemplate() {
@@ -372,6 +385,8 @@ export function PatternsView({
               : undefined
           }
           onUpdateNote={onUpdateArchivedNote}
+          problem={solutionGenerationSource}
+          onGenerateSolution={onGenerateSolution}
           onClose={() => setSolutionTargetId(null)}
         />
       )}

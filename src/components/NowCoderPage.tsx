@@ -13,6 +13,7 @@ import {
   collectNowCoderSectionQuestions,
   fetchNowCoderCatalog,
   fetchNowCoderKnowledge,
+  fetchNowCoderProblem,
   fetchNowCoderTopicQuestions,
   filterNowCoderQuestions,
   nowCoderDifficultyTone,
@@ -25,6 +26,11 @@ import {
   type NowCoderQuestionPage,
   type NowCoderTopic,
 } from "../lib/nowcoder-client";
+import {
+  solutionGenerationContextFromNowCoder,
+  type SolutionGenerationHandler,
+  type SolutionGenerationSource,
+} from "../lib/solution-generator";
 import type { AppSnapshot, ArchivedSolutionNote } from "../types";
 import { CodexSelect } from "./CodexSelect";
 import { Icon } from "./Icon";
@@ -44,6 +50,7 @@ type NowCoderPageProps = {
   onLogout: () => void | Promise<void>;
   onDeleteArchivedNote?: (topicId: string, noteId: string) => void;
   onUpdateArchivedNote?: (note: ArchivedSolutionNote) => void;
+  onGenerateSolution?: SolutionGenerationHandler;
 };
 
 type DifficultyFilter = "" | "1" | "2" | "3" | "4" | "5";
@@ -88,6 +95,7 @@ export function NowCoderPage({
   onLogout,
   onDeleteArchivedNote,
   onUpdateArchivedNote,
+  onGenerateSolution,
 }: NowCoderPageProps) {
   const [selectedTopicId, setSelectedTopicId, selectedTopicSetting] =
     usePersistentValue<number | null>(
@@ -109,7 +117,33 @@ export function NowCoderPage({
   const [solutionTarget, setSolutionTarget] = useState<{
     title: string;
     keys: string[];
+    question: NowCoderQuestion;
   } | null>(null);
+  const solutionGenerationSource = useMemo<SolutionGenerationSource | null>(
+    () => {
+      if (!solutionTarget) return null;
+      const target = toNowCoderProblemTarget(solutionTarget.question);
+      return async () => {
+        const detail = await fetchNowCoderProblem(target);
+        if (!detail.statementHtml && detail.samples.length === 0) {
+          throw new Error(
+            "未能读取牛客题目内容，请打开原题后再生成题解。",
+          );
+        }
+        return solutionGenerationContextFromNowCoder({
+          uuid: detail.uuid || target.uuid,
+          title: detail.title || solutionTarget.title,
+          statementHtml: detail.statementHtml,
+          difficulty: detail.difficultyLabel,
+          tags: detail.tags,
+          starterCode:
+            detail.javaTemplate || detail.selectedLanguage?.template,
+          samples: detail.samples,
+        });
+      };
+    },
+    [solutionTarget],
+  );
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const connected = account.connected;
@@ -347,6 +381,7 @@ export function NowCoderPage({
             setSolutionTarget({
               title: question.title,
               keys: noteKeys,
+              question,
             })
           }
         />
@@ -720,6 +755,8 @@ export function NowCoderPage({
               : undefined
           }
           onUpdateNote={onUpdateArchivedNote}
+          problem={solutionGenerationSource}
+          onGenerateSolution={onGenerateSolution}
           onClose={() => setSolutionTarget(null)}
         />
       )}

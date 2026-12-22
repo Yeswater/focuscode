@@ -32,6 +32,7 @@ export type IconName =
   | "panel"
   | "folder"
   | "edit"
+  | "eye"
   | "pin"
   | "send"
   | "maximize"
@@ -188,6 +189,12 @@ export function Icon({ name, size = 18, ...props }: IconProps) {
       <>
         <path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17z" />
         <path d="m14 7 3 3" />
+      </>
+    ),
+    eye: (
+      <>
+        <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z" />
+        <circle cx="12" cy="12" r="2.6" />
       </>
     ),
     pin: (

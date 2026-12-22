@@ -151,3 +151,55 @@ test("一次通过且能独立讲清的训练会完成今日三项任务", () =>
     [true, true, true],
   );
 });
+
+test("LeetCode 每日一题会替换今日路线的刷题与复盘任务", () => {
+  const now = Date.now();
+  const daily = {
+    date: "2026-12-22",
+    userStatus: "TO_DO",
+    slug: "minimum-deletions-for-at-most-k-distinct-characters",
+    frontendId: "3545",
+    title: "不同字符数量最多为 K 时的最少删除数",
+    titleEn: "Minimum Deletions for At Most K Distinct Characters",
+    difficulty: "Medium" as const,
+    paidOnly: false,
+    tags: ["贪心", "哈希表", "字符串"],
+    status: "new" as const,
+    isFavorite: false,
+  };
+  const plan = getTodayPlan(snapshot(), topics, now, daily);
+
+  assert.deepEqual(
+    plan.map((task) => task.targetView),
+    ["patterns", "daily", "daily"],
+  );
+  assert.match(plan[1].title, /LeetCode 每日一题.*不同字符数量最多为 K 时的最少删除数/);
+  assert.equal(plan[1].minutes, 25);
+  assert.equal(plan[1].done, false);
+  assert.match(plan[2].title, /复盘每日一题.*不同字符数量最多为 K/);
+  assert.equal(plan[2].done, false);
+
+  const reviewedPlan = getTodayPlan(
+    snapshot({
+      notes: {
+        "leetcode:minimum-deletions-for-at-most-k-distinct-characters": [
+          {
+            id: "note-1",
+            topicId: "leetcode:minimum-deletions-for-at-most-k-distinct-characters",
+            kind: "ai",
+            title: "每日一题题解",
+            content: "题解正文",
+            diagrams: [],
+            createdAt: now,
+          },
+        ],
+      },
+    }),
+    topics,
+    now,
+    { ...daily, status: "solved" },
+  );
+  assert.equal(reviewedPlan[1].done, true);
+  assert.equal(reviewedPlan[1].actionLabel, "再次练习");
+  assert.equal(reviewedPlan[2].done, true);
+});

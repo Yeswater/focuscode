@@ -1102,7 +1102,7 @@ fn stream_completion(
         body["tool_choice"] = json!("auto");
     }
     if let Some(max_tokens) = request.max_output_tokens {
-        body["max_tokens"] = json!(max_tokens.clamp(64, 16384));
+        body["max_tokens"] = json!(max_tokens.clamp(64, 393_216));
     }
     let response = client
         .post(format!("{}/chat/completions", config.base_url))

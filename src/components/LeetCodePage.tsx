@@ -11,12 +11,23 @@ import {
   dailyCheckIn,
   fetchDailyChallenge,
   fetchLeetCodeProblems,
+  fetchProblemDetail,
   type LeetCodeDailyChallenge,
   type LeetCodeListQuery,
   type LeetCodeProblem,
   type LeetCodeProblemPage,
   type LeetCodeProgressStatus,
 } from "../lib/leetcode-client";
+import {
+  leetcodeProblemId,
+  localTopicForProblemId,
+} from "../lib/problem-identity";
+import {
+  solutionGenerationContextFromLeetCode,
+  solutionGenerationContextFromTopic,
+  type SolutionGenerationHandler,
+  type SolutionGenerationSource,
+} from "../lib/solution-generator";
 import {
   collectAiSolutionNotes,
   solutionNoteStorageKeys,
@@ -40,6 +51,7 @@ type LeetCodePageProps = {
   onOpenSettings: () => void;
   onDeleteArchivedNote?: (topicId: string, noteId: string) => void;
   onUpdateArchivedNote?: (note: ArchivedSolutionNote) => void;
+  onGenerateSolution?: SolutionGenerationHandler;
 };
 
 type DifficultyFilter = "" | "Easy" | "Medium" | "Hard";
@@ -182,6 +194,7 @@ export function LeetCodePage({
   onOpenSettings,
   onDeleteArchivedNote,
   onUpdateArchivedNote,
+  onGenerateSolution,
 }: LeetCodePageProps) {
   const [prefs, setPrefs] = usePersistentValue(
     "learning",
@@ -223,7 +236,38 @@ export function LeetCodePage({
   const [solutionTarget, setSolutionTarget] = useState<{
     title: string;
     keys: string[];
+    slug: string;
+    difficulty: string;
   } | null>(null);
+  const solutionGenerationSource = useMemo<SolutionGenerationSource | null>(
+    () => {
+      if (!solutionTarget) return null;
+      const local = localTopicForProblemId(
+        leetcodeProblemId(solutionTarget.slug),
+      );
+      if (local) return solutionGenerationContextFromTopic(local);
+      const { slug, title, difficulty } = solutionTarget;
+      return async () => {
+        const detail = await fetchProblemDetail(slug);
+        if (!detail.prompt.trim() || !detail.contentHtml.trim()) {
+          throw new Error(
+            "未能读取 LeetCode 题目内容，请打开原题后再生成题解。",
+          );
+        }
+        return solutionGenerationContextFromLeetCode({
+          slug,
+          title: detail.title || title,
+          prompt: detail.prompt,
+          hints: detail.hints,
+          starterCode: detail.starterCode,
+          difficulty: detail.difficulty || difficulty,
+          tags: detail.tags,
+          code: detail.starterCode,
+        });
+      };
+    },
+    [solutionTarget],
+  );
   const listRef = useRef<HTMLDivElement | null>(null);
 
   const connected = leetcodeAccount.connected;
@@ -792,6 +836,8 @@ export function LeetCodePage({
                     setSolutionTarget({
                       title: problem.title,
                       keys: noteKeys,
+                      slug: problem.slug,
+                      difficulty: problem.difficulty,
                     })
                   }
                 />
@@ -841,6 +887,8 @@ export function LeetCodePage({
               : undefined
           }
           onUpdateNote={onUpdateArchivedNote}
+          problem={solutionGenerationSource}
+          onGenerateSolution={onGenerateSolution}
           onClose={() => setSolutionTarget(null)}
         />
       )}

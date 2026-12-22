@@ -50,6 +50,7 @@ import {
 import {
   agentModelSummary,
   buildAgentModelCatalog,
+  resolveAgentMaxOutputTokens,
   type AgentModelOption,
 } from "../agent/providers";
 import {
@@ -961,6 +962,7 @@ export function AgentPanel({
         userText: text,
         surface,
         signal: controller.signal,
+        maxOutputTokens: resolveAgentMaxOutputTokens(selectedModel),
         callbacks: {
           onSession: (session) => {
             setStreamingText("");

@@ -1,4 +1,11 @@
-import { useEffect, useId, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import type { AgentSurface } from "../agent/surface";
 import { runJavaSolution } from "../lib/java-runner-client";
 import {
@@ -11,8 +18,13 @@ import {
   normalizeProblemId,
 } from "../lib/problem-identity";
 import { problemDraftStorageKey, readLegacyDraft } from "../lib/problem-drafts";
+import {
+  solutionGenerationContextFromTopic,
+  type SolutionGenerationHandler,
+} from "../lib/solution-generator";
 import { isAiSolutionNote } from "../lib/solution-notes";
 import { getReviewLabel, getTopicProgress } from "../lib/training";
+import { useResizableSplit } from "../lib/use-resizable-split";
 import { useCodeWorkbench } from "../lib/use-code-workbench";
 import type { RunnerCaseResult, RunnerResult } from "../lib/runner";
 import type {
@@ -29,6 +41,8 @@ import { JavaEditor } from "./JavaEditor";
 import { MaterialsDrawer } from "./MaterialsDrawer";
 import { ProblemStatement } from "./ProblemStatement";
 import { SolutionNotesModal } from "./SolutionNotesModal";
+import { SplitHandle } from "./SplitHandle";
+import { WorkspaceStatusBar } from "./WorkspaceStatusBar";
 
 export type TrainingStep = "understand" | "explain" | "code" | "review";
 
@@ -59,6 +73,7 @@ type TrainingWorkspaceProps = {
   onAgentSurfaceChange?: (surface: AgentSurface | null) => void;
   onDeleteArchivedNote?: (topicId: string, noteId: string) => void;
   onUpdateArchivedNote?: (note: ArchivedSolutionNote) => void;
+  onGenerateSolution?: SolutionGenerationHandler;
 };
 
 const steps: Array<{
@@ -146,6 +161,7 @@ export function TrainingWorkspace({
   onAgentSurfaceChange,
   onDeleteArchivedNote,
   onUpdateArchivedNote,
+  onGenerateSolution,
 }: TrainingWorkspaceProps) {
   const problemId = canonicalProblemIdForTopic(topic);
   const draftStorageKey = problemDraftStorageKey(problemId, "java");
@@ -183,20 +199,29 @@ export function TrainingWorkspace({
   const [oralChecked, setOralChecked] = useState(false);
   const notes = snapshot.notes[problemId] ?? snapshot.notes[topic.id] ?? [];
   const aiSolutionNotes = notes.filter(isAiSolutionNote);
+  const generationSource = useMemo(
+    () => solutionGenerationContextFromTopic(topic, code),
+    [topic, code],
+  );
   const hasReflection = notes.some((item) => item.kind === "reflection");
   const reflectionContent =
     notes.find((item) => item.kind === "reflection")?.content ?? "";
   const [note, setNote] = useState(reflectionContent);
   const [rating, setRating] = useState<Confidence | null>(null);
   const [completed, setCompleted] = useState(false);
-  const [materialsOpen, setMaterialsOpen] = useState(false);
-  const [solutionsOpen, setSolutionsOpen] = useState(false);
+  const [workbenchView, setWorkbenchView] = useState<
+    "editor" | "materials" | "solutions"
+  >("editor");
   const [consoleOpen, setConsoleOpen] = useState(false);
   const workbench = useCodeWorkbench({
     active,
     containerSelector: ".code-workbench",
     editorId,
     onToggleConsole: () => setConsoleOpen((current) => !current),
+  });
+  const split = useResizableSplit({
+    storageKey: "focuscode.workspace.trainingSplit",
+    initialPercent: 61,
   });
   const [trainingPanelCollapsed, setTrainingPanelCollapsed] = usePersistentValue(
     "learning",
@@ -483,107 +508,144 @@ export function TrainingWorkspace({
 
   return (
     <main className="workspace-page">
-      <header className="practice-header">
-        <div className="practice-heading">
-          <button className="back-button" type="button" onClick={onBack}>
-            <Icon name="arrow" size={16} />
-            {mode === "mock" ? "退出模拟" : "返回计划"}
-          </button>
-          <div className="practice-title">
-            <div className="practice-title-meta">
-              <span className={`difficulty-badge ${topic.difficulty.toLowerCase()}`}>
-                {topic.difficulty}
-              </span>
-              <span>{topic.pattern}</span>
-              <span>面频 {topic.frequency}</span>
-              {topic.paidOnly && (
-                <span className="paid-only">LeetCode 会员题 · 本地自建题面与用例</span>
-              )}
-              {mode === "mock" && <span className="mock-label">模拟面试</span>}
-            </div>
-            <h1>{topic.title}</h1>
-          </div>
-        </div>
-
-        <div className="practice-tools">
-          <div className={`timer-box ${timerTone}`}>
-            <div>
-              <span>{mode === "mock" ? "面试倒计时" : remaining >= 0 ? "建议用时" : "已超出"}</span>
-              <strong>
-                {remaining < 0 && "+"}
-                {formatClock(remaining)}
+      {active && (
+        <WorkspaceStatusBar>
+          <div className="workspace-bottombar">
+            <div className="workspace-bottombar-info">
+              <div className="workspace-bottombar-meta practice-title-meta">
+                <span
+                  className={`difficulty-badge ${topic.difficulty.toLowerCase()}`}
+                >
+                  {topic.difficulty}
+                </span>
+                <span>{topic.pattern}</span>
+                <span>面频 {topic.frequency}</span>
+                {topic.paidOnly && (
+                  <span className="paid-only">LeetCode 会员题</span>
+                )}
+                {mode === "mock" && (
+                  <span className="mock-label">模拟面试</span>
+                )}
+              </div>
+              <strong className="workspace-bottombar-title">
+                {topic.title}
               </strong>
             </div>
-            {!completed && (
-              <button
-                type="button"
-                onClick={() => setPaused((current) => !current)}
-                aria-label={paused ? "继续计时" : "暂停计时"}
-              >
-                <Icon name={paused ? "play" : "pause"} size={17} />
-              </button>
-            )}
+            <div className="workspace-bottombar-actions">
+              {mode === "mock" && (
+                <button
+                  className="button secondary-button"
+                  type="button"
+                  onClick={onBack}
+                >
+                  <Icon name="arrow" size={13} />
+                  退出模拟
+                </button>
+              )}
+              <div className={`timer-box workspace-bottombar-timer ${timerTone}`}>
+                <div>
+                  <span>
+                    {mode === "mock"
+                      ? "面试倒计时"
+                      : remaining >= 0
+                        ? "建议用时"
+                        : "已超出"}
+                  </span>
+                  <strong>
+                    {remaining < 0 && "+"}
+                    {formatClock(remaining)}
+                  </strong>
+                </div>
+                {!completed && (
+                  <button
+                    type="button"
+                    onClick={() => setPaused((current) => !current)}
+                    aria-label={paused ? "继续计时" : "暂停计时"}
+                  >
+                    <Icon name={paused ? "play" : "pause"} size={13} />
+                  </button>
+                )}
+              </div>
+              {mode === "practice" && onSwitchToPlatform && (
+                <button
+                  className="button secondary-button"
+                  type="button"
+                  onClick={onSwitchToPlatform}
+                  title="在同一个题目标签内切换到 LeetCode 平台模式"
+                >
+                  <Icon name="leetcode" size={13} />
+                  LeetCode 模式
+                </button>
+              )}
+              {(mode === "practice" || mockFinished) && (
+                <button
+                  className={`button secondary-button visual-tutorial-button solution-notes-button ${
+                    workbenchView === "materials" ? "is-active" : ""
+                  }`}
+                  type="button"
+                  onClick={() =>
+                    setWorkbenchView((current) =>
+                      current === "materials" ? "editor" : "materials",
+                    )
+                  }
+                  aria-pressed={workbenchView === "materials"}
+                  title="查看讲解、图文、视频与笔记"
+                >
+                  <Icon name="note" size={13} />
+                  资料 · 笔记
+                  {hasReflection && (
+                    <span className="solution-notes-count">1</span>
+                  )}
+                </button>
+              )}
+              {(mode === "practice" || mockFinished) && (
+                <button
+                  className={`button secondary-button solution-entry-button ${
+                    workbenchView === "solutions" ? "is-active" : ""
+                  }`}
+                  type="button"
+                  onClick={() =>
+                    setWorkbenchView((current) =>
+                      current === "solutions" ? "editor" : "solutions",
+                    )
+                  }
+                  aria-pressed={workbenchView === "solutions"}
+                  title="查看 AI 题解（Markdown + PNG 图示）"
+                >
+                  <Icon name="spark" size={13} />
+                  AI 题解
+                  {aiSolutionNotes.length > 0 && (
+                    <span className="solution-notes-count">
+                      {aiSolutionNotes.length}
+                    </span>
+                  )}
+                </button>
+              )}
+              {mode === "mock" ? (
+                !mockFinished && (
+                  <button
+                    className="button secondary-button"
+                    type="button"
+                    onClick={finishMock}
+                  >
+                    提前结束并复盘
+                  </button>
+                )
+              ) : (
+                <a
+                  className="button secondary-button open-source-button"
+                  href={topic.externalUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  原题
+                  <Icon name="external" size={13} />
+                </a>
+              )}
+            </div>
           </div>
-          {mode === "practice" && onSwitchToPlatform && (
-            <button
-              className="button secondary-button"
-              type="button"
-              onClick={onSwitchToPlatform}
-              title="在同一个题目标签内切换到 LeetCode 平台模式"
-            >
-              <Icon name="leetcode" size={16} />
-              LeetCode 模式
-            </button>
-          )}
-          {(mode === "practice" || mockFinished) && (
-            <button
-              className="button secondary-button visual-tutorial-button solution-notes-button"
-              type="button"
-              onClick={() => setMaterialsOpen(true)}
-              title="查看讲解、图文、视频与笔记"
-            >
-              <Icon name="note" size={16} />
-              资料 · 笔记
-              {hasReflection && (
-                <span className="solution-notes-count">1</span>
-              )}
-            </button>
-          )}
-          {(mode === "practice" || mockFinished) && (
-            <button
-              className="button secondary-button solution-entry-button"
-              type="button"
-              onClick={() => setSolutionsOpen(true)}
-              title="查看 AI 题解（Markdown + PNG 图示）"
-            >
-              <Icon name="spark" size={16} />
-              AI 题解
-              {aiSolutionNotes.length > 0 && (
-                <span className="solution-notes-count">
-                  {aiSolutionNotes.length}
-                </span>
-              )}
-            </button>
-          )}
-          {mode === "mock" ? (
-            !mockFinished && (
-              <button className="button secondary-button" type="button" onClick={finishMock}>
-                提前结束并复盘
-              </button>
-            )
-          ) : (
-            <a
-              className="button secondary-button open-source-button"
-              href={topic.externalUrl}
-              target="_blank"
-              rel="noreferrer"
-            >
-              原题
-              <Icon name="external" size={15} />
-            </a>
-          )}
-        </div>
-      </header>
+        </WorkspaceStatusBar>
+      )}
 
       <nav className="training-steps" aria-label="面试训练步骤">
         {steps.map((item, index) => {
@@ -612,12 +674,15 @@ export function TrainingWorkspace({
       </nav>
 
       <div
-        className={`practice-layout ${
+        className={`practice-layout is-splittable ${
           workbench.maximized ? "is-editor-maximized" : ""
         } ${trainingPanelCollapsed ? "is-training-panel-collapsed" : ""}`}
+        style={{ "--split-left": `${split.percent}%` } as CSSProperties}
       >
         <section className="code-workbench">
-          <EditorChrome
+          {workbenchView === "editor" ? (
+            <>
+              <EditorChrome
             fileLabel="Solution.java"
             languageLabel="Java 21"
             fontSize={workbench.fontSize}
@@ -672,7 +737,7 @@ export function TrainingWorkspace({
             </button>
           </div>
 
-          <RunConsole
+              <RunConsole
             id={consoleId}
             label="TEST CONSOLE"
             open={consoleOpen}
@@ -745,8 +810,51 @@ export function TrainingWorkspace({
                 <p>运行后查看每个用例的输入、期望与实际输出。</p>
               </div>
             )}
-          </RunConsole>
+              </RunConsole>
+            </>
+          ) : workbenchView === "materials" ? (
+            <MaterialsDrawer
+              inline
+              problemId={problemId}
+              title={topic.title}
+              topic={topic}
+              notes={notes}
+              video={snapshot.videos[topic.id]}
+              onSaveVideo={onSaveVideo}
+              onSaveReflection={onSaveReflection}
+              aiSolutionCount={aiSolutionNotes.length}
+              onOpenAiSolutions={() => setWorkbenchView("solutions")}
+              onClose={() => setWorkbenchView("editor")}
+            />
+          ) : (
+            <SolutionNotesModal
+              inline
+              topic={{ title: topic.title }}
+              notes={aiSolutionNotes}
+              onDelete={
+                onDeleteArchivedNote
+                  ? (note) => onDeleteArchivedNote(note.topicId, note.id)
+                  : undefined
+              }
+              onUpdateNote={onUpdateArchivedNote}
+              problem={generationSource}
+              onGenerateSolution={onGenerateSolution}
+              onClose={() => setWorkbenchView("editor")}
+            />
+          )}
         </section>
+
+        {!workbench.maximized && !trainingPanelCollapsed && (
+          <SplitHandle
+            label="调整代码区与训练步骤宽度"
+            value={split.percent}
+            resetValue={split.defaultPercent}
+            minLeftPx={300}
+            minRightPx={280}
+            onChange={split.setPercent}
+            onReset={split.reset}
+          />
+        )}
 
         <aside
           className={`interview-panel ${
@@ -1079,36 +1187,6 @@ export function TrainingWorkspace({
           )}
         </aside>
       </div>
-      {materialsOpen && (
-        <MaterialsDrawer
-          problemId={problemId}
-          title={topic.title}
-          topic={topic}
-          notes={notes}
-          video={snapshot.videos[topic.id]}
-          onSaveVideo={onSaveVideo}
-          onSaveReflection={onSaveReflection}
-          aiSolutionCount={aiSolutionNotes.length}
-          onOpenAiSolutions={() => {
-            setMaterialsOpen(false);
-            setSolutionsOpen(true);
-          }}
-          onClose={() => setMaterialsOpen(false)}
-        />
-      )}
-      {solutionsOpen && (
-        <SolutionNotesModal
-          topic={{ title: topic.title }}
-          notes={aiSolutionNotes}
-          onDelete={
-            onDeleteArchivedNote
-              ? (note) => onDeleteArchivedNote(note.topicId, note.id)
-              : undefined
-          }
-          onUpdateNote={onUpdateArchivedNote}
-          onClose={() => setSolutionsOpen(false)}
-        />
-      )}
     </main>
   );
 }

@@ -109,6 +109,7 @@ test("OpenAI-compatible gateway streams SSE with backend-only credentials", asyn
       requestId: "request-1",
       messages: [{ role: "user", content: "给一个提示" }],
       tools: [],
+      maxOutputTokens: 393_216,
     };
     const events: AgentModelEvent[] = [];
     await streamOpenAiCompletion(
@@ -124,6 +125,7 @@ test("OpenAI-compatible gateway streams SSE with backend-only credentials", asyn
     assert.equal(requests[0]?.authorization, "Bearer secret-value");
     assert.equal(requests[0]?.body.stream, true);
     assert.equal(requests[0]?.body.model, "coach-model");
+    assert.equal(requests[0]?.body.max_tokens, 393_216);
     assert.deepEqual(
       events.filter((event) => event.type === "text-delta"),
       [{ type: "text-delta", delta: "你好" }],

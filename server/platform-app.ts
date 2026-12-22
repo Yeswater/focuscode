@@ -22,6 +22,7 @@ import {
   streamOpenAiCompletion,
 } from "./agent-provider";
 import type { AgentModelRequest } from "../src/agent/types";
+import { clampAgentMaxOutputTokens } from "../src/agent/providers";
 import { LocalAuthManager, resolveAllowedOrigins } from "./local-session";
 import {
   fetchNowCoderKnowledge,
@@ -438,7 +439,7 @@ export function createPlatformApp(options: PlatformAppOptions = {}) {
       tools: payload.tools,
       maxOutputTokens:
         typeof payload.maxOutputTokens === "number"
-          ? Math.max(64, Math.min(16384, Math.floor(payload.maxOutputTokens)))
+          ? clampAgentMaxOutputTokens(payload.maxOutputTokens)
           : undefined,
     };
     response.status(200);

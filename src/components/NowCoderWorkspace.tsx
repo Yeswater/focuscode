@@ -1,4 +1,11 @@
-import { useEffect, useId, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from "react";
 import type { NowCoderAccount } from "../lib/nowcoder-account";
 import {
   stringCodec,
@@ -32,7 +39,13 @@ import {
 import { sanitizeProblemHtml } from "../lib/problem-html";
 import { nowcoderProblemId } from "../lib/problem-identity";
 import { problemDraftStorageKey, readLegacyDraft } from "../lib/problem-drafts";
+import {
+  solutionGenerationContextFromNowCoder,
+  type SolutionGenerationHandler,
+  type SolutionGenerationSource,
+} from "../lib/solution-generator";
 import { isAiSolutionNote } from "../lib/solution-notes";
+import { useResizableSplit } from "../lib/use-resizable-split";
 import { useCodeWorkbench } from "../lib/use-code-workbench";
 import type {
   ArchivedSolutionNote,
@@ -45,12 +58,13 @@ import { Icon } from "./Icon";
 import { JavaEditor } from "./JavaEditor";
 import { MaterialsDrawer } from "./MaterialsDrawer";
 import { SolutionNotesModal } from "./SolutionNotesModal";
+import { SplitHandle } from "./SplitHandle";
+import { WorkspaceStatusBar } from "./WorkspaceStatusBar";
 
 type NowCoderWorkspaceProps = {
   target: NowCoderProblemTarget;
   account: NowCoderAccount;
   active?: boolean;
-  onBack: () => void;
   onSubmission?: (input: Omit<Submission, "id" | "createdAt">) => void;
   notes: ArchivedSolutionNote[];
   topic?: Topic;
@@ -59,6 +73,7 @@ type NowCoderWorkspaceProps = {
   onSaveReflection: (problemId: string, content: string) => void;
   onDeleteNote?: (problemId: string, noteId: string) => void;
   onUpdateNote?: (note: ArchivedSolutionNote) => void;
+  onGenerateSolution?: SolutionGenerationHandler;
 };
 
 type JudgeView = {
@@ -113,7 +128,6 @@ export function NowCoderWorkspace({
   target,
   account,
   active = true,
-  onBack,
   onSubmission,
   notes,
   topic,
@@ -122,6 +136,7 @@ export function NowCoderWorkspace({
   onSaveReflection,
   onDeleteNote,
   onUpdateNote,
+  onGenerateSolution,
 }: NowCoderWorkspaceProps) {
   const editorId = useId();
   const testInputId = useId();
@@ -183,8 +198,9 @@ export function NowCoderWorkspace({
     "latest" | "accepted" | null
   >(null);
   const [headerNotice, setHeaderNotice] = useState<string | null>(null);
-  const [materialsOpen, setMaterialsOpen] = useState(false);
-  const [solutionsOpen, setSolutionsOpen] = useState(false);
+  const [workbenchView, setWorkbenchView] = useState<
+    "editor" | "materials" | "solutions"
+  >("editor");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -198,12 +214,47 @@ export function NowCoderWorkspace({
     inputIds: [testInputId, testOutputId],
     onToggleConsole: () => setConsoleOpen((current) => !current),
   });
+  const split = useResizableSplit({
+    storageKey: "focuscode.workspace.problemSplit",
+    initialPercent: 45,
+  });
   const title = detail?.title || target.title || "牛客题目";
   const difficulty = detail?.difficulty ?? target.difficulty ?? 3;
   const questionNumber = detail?.number || target.number || "";
   const originalUrl = detail?.externalUrl ?? nowCoderPracticeUrl(target);
   const aiSolutionNotes = notes.filter(isAiSolutionNote);
   const isJava = isJavaLanguage(selectedLanguage);
+  const generationSource = useMemo<SolutionGenerationSource>(() => {
+    if (detail && (detail.statementHtml || detail.samples.length > 0)) {
+      return solutionGenerationContextFromNowCoder({
+        uuid: detail.uuid || target.uuid,
+        title: detail.title || title,
+        statementHtml: detail.statementHtml,
+        difficulty: detail.difficultyLabel,
+        tags: detail.tags,
+        starterCode: detail.javaTemplate || selectedLanguage?.template,
+        samples: detail.samples,
+        code,
+      });
+    }
+    return async () => {
+      const fetched = await fetchNowCoderProblem(target);
+      if (!fetched.statementHtml && fetched.samples.length === 0) {
+        throw new Error("未能读取牛客题目内容，请打开原题后再生成题解。");
+      }
+      return solutionGenerationContextFromNowCoder({
+        uuid: fetched.uuid || target.uuid,
+        title: fetched.title || title,
+        statementHtml: fetched.statementHtml,
+        difficulty: fetched.difficultyLabel,
+        tags: fetched.tags,
+        starterCode:
+          fetched.javaTemplate || fetched.selectedLanguage?.template,
+        samples: fetched.samples,
+        code,
+      });
+    };
+  }, [code, detail, selectedLanguage, target, title]);
 
   useEffect(() => {
     if (!detail) return;
@@ -435,137 +486,149 @@ export function NowCoderWorkspace({
 
   return (
     <main className="workspace-page lc-workspace-page nc-workspace-page">
-      <header className="practice-header lc-problem-header nc-problem-header">
-        <div className="practice-heading">
-          <button className="back-button" type="button" onClick={onBack}>
-            <Icon name="arrow" size={16} />
-            返回牛客题库
-          </button>
-          <div className="practice-title">
-            <div className="practice-title-meta">
-              {questionNumber && (
-                <span className="lc-problem-number">{questionNumber}</span>
-              )}
-              <span
-                className={`difficulty-badge ${nowCoderDifficultyTone(difficulty)}`}
-              >
-                {detail?.difficultyLabel ?? "题目"}
-              </span>
-              {(detail?.memberOnly ?? target.memberOnly) && (
-                <span className="nc-member-badge">牛客会员题</span>
-              )}
-              {headerNotice && (
-                <span className="lc-favorite-message">{headerNotice}</span>
-              )}
+      {active && (
+        <WorkspaceStatusBar>
+          <div className="workspace-bottombar">
+            <div className="workspace-bottombar-info">
+              <div className="workspace-bottombar-meta practice-title-meta">
+                {questionNumber && (
+                  <span className="lc-problem-number">{questionNumber}</span>
+                )}
+                <span
+                  className={`difficulty-badge ${nowCoderDifficultyTone(difficulty)}`}
+                >
+                  {detail?.difficultyLabel ?? "题目"}
+                </span>
+                {(detail?.memberOnly ?? target.memberOnly) && (
+                  <span className="nc-member-badge">牛客会员题</span>
+                )}
+                {headerNotice && (
+                  <span className="lc-favorite-message">{headerNotice}</span>
+                )}
+              </div>
+              <strong className="workspace-bottombar-title">{title}</strong>
             </div>
-            <h1>{title}</h1>
+            <div className="workspace-bottombar-actions">
+              <button
+                type="button"
+                className={`button secondary-button nc-compact-button ${
+                  workbenchView === "materials" ? "is-active" : ""
+                }`}
+                onClick={() =>
+                  setWorkbenchView((current) =>
+                    current === "materials" ? "editor" : "materials",
+                  )
+                }
+                aria-pressed={workbenchView === "materials"}
+                title="查看题目资料与笔记"
+              >
+                <Icon name="note" size={13} />
+                资料 · 笔记
+              </button>
+              <button
+                type="button"
+                className={`button secondary-button nc-compact-button ${
+                  workbenchView === "solutions" ? "is-active" : ""
+                }`}
+                onClick={() =>
+                  setWorkbenchView((current) =>
+                    current === "solutions" ? "editor" : "solutions",
+                  )
+                }
+                aria-pressed={workbenchView === "solutions"}
+                title="查看 AI 题解（Markdown + PNG 图示）"
+              >
+                <Icon name="spark" size={13} />
+                AI 题解
+                {aiSolutionNotes.length > 0 && (
+                  <span className="solution-notes-count">
+                    {aiSolutionNotes.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                className="button secondary-button nc-compact-button"
+                disabled={
+                  !account.connected ||
+                  !detail ||
+                  Boolean(restoreBusy) ||
+                  Boolean(running)
+                }
+                onClick={() => void restoreCode(false)}
+                title={
+                  account.connected
+                    ? "恢复最近一次提交到牛客的代码"
+                    : "登录牛客后可读取最近代码"
+                }
+              >
+                {restoreBusy === "latest" ? "读取中..." : "上次代码"}
+              </button>
+              <button
+                type="button"
+                className="button secondary-button nc-compact-button"
+                disabled={
+                  !account.connected ||
+                  !detail ||
+                  Boolean(restoreBusy) ||
+                  Boolean(running)
+                }
+                onClick={() => void restoreCode(true)}
+                title={
+                  account.connected
+                    ? "恢复最近一次通过的代码"
+                    : "登录牛客后可读取通过代码"
+                }
+              >
+                {restoreBusy === "accepted" ? "读取中..." : "通过代码"}
+              </button>
+              <button
+                type="button"
+                className={`button secondary-button nc-compact-button nc-history-button ${
+                  historyOpen ? "is-active" : ""
+                }`}
+                onClick={toggleHistory}
+                title="查看牛客提交记录"
+              >
+                记录
+              </button>
+              <button
+                type="button"
+                className={`button secondary-button lc-fav-button nc-compact-button ${
+                  favorite ? "is-active" : ""
+                }`}
+                disabled={favoriteBusy}
+                onClick={() => void toggleFavorite()}
+                title={
+                  account.connected
+                    ? favorite
+                      ? "取消收藏"
+                      : "收藏到牛客"
+                    : "登录牛客后可收藏"
+                }
+              >
+                <Icon name={favorite ? "check" : "spark"} size={13} />
+                {favoriteBusy ? "处理中..." : favorite ? "已收藏" : "收藏"}
+              </button>
+              <a
+                className="button secondary-button nc-compact-button open-source-button"
+                href={originalUrl}
+                target="_blank"
+                rel="noreferrer"
+              >
+                原题
+                <Icon name="external" size={13} />
+              </a>
+            </div>
           </div>
-        </div>
-
-        <div className="practice-tools nc-practice-tools">
-          <button
-            type="button"
-            className="button secondary-button nc-compact-button"
-            onClick={() => setMaterialsOpen(true)}
-            title="查看题目资料与笔记"
-          >
-            <Icon name="note" size={14} />
-            资料 · 笔记
-          </button>
-          <button
-            type="button"
-            className="button secondary-button nc-compact-button"
-            onClick={() => setSolutionsOpen(true)}
-            title="查看 AI 题解（Markdown + PNG 图示）"
-          >
-            <Icon name="spark" size={14} />
-            AI 题解
-            {aiSolutionNotes.length > 0 && (
-              <span className="solution-notes-count">
-                {aiSolutionNotes.length}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            className="button secondary-button nc-compact-button"
-            disabled={
-              !account.connected ||
-              !detail ||
-              Boolean(restoreBusy) ||
-              Boolean(running)
-            }
-            onClick={() => void restoreCode(false)}
-            title={
-              account.connected
-                ? "恢复最近一次提交到牛客的代码"
-                : "登录牛客后可读取最近代码"
-            }
-          >
-            {restoreBusy === "latest" ? "读取中..." : "上次代码"}
-          </button>
-          <button
-            type="button"
-            className="button secondary-button nc-compact-button"
-            disabled={
-              !account.connected ||
-              !detail ||
-              Boolean(restoreBusy) ||
-              Boolean(running)
-            }
-            onClick={() => void restoreCode(true)}
-            title={
-              account.connected
-                ? "恢复最近一次通过的代码"
-                : "登录牛客后可读取通过代码"
-            }
-          >
-            {restoreBusy === "accepted" ? "读取中..." : "通过代码"}
-          </button>
-          <button
-            type="button"
-            className={`button secondary-button nc-compact-button nc-history-button ${
-              historyOpen ? "is-active" : ""
-            }`}
-            onClick={toggleHistory}
-            title="查看牛客提交记录"
-          >
-            记录
-          </button>
-          <button
-            type="button"
-            className={`button secondary-button lc-fav-button nc-compact-button ${
-              favorite ? "is-active" : ""
-            }`}
-            disabled={favoriteBusy}
-            onClick={() => void toggleFavorite()}
-            title={
-              account.connected
-                ? favorite
-                  ? "取消收藏"
-                  : "收藏到牛客"
-                : "登录牛客后可收藏"
-            }
-          >
-            <Icon name={favorite ? "check" : "spark"} size={14} />
-            {favoriteBusy ? "处理中..." : favorite ? "已收藏" : "收藏"}
-          </button>
-          <a
-            className="button secondary-button nc-compact-button open-source-button"
-            href={originalUrl}
-            target="_blank"
-            rel="noreferrer"
-          >
-            原题
-            <Icon name="external" size={14} />
-          </a>
-        </div>
-      </header>
+        </WorkspaceStatusBar>
+      )}
 
       <div
-        className={`lc-problem-layout nc-problem-layout ${
+        className={`lc-problem-layout nc-problem-layout is-splittable ${
           workbench.maximized ? "is-editor-maximized" : ""
         }`}
+        style={{ "--split-left": `${split.percent}%` } as CSSProperties}
       >
         <section
           className="lc-problem-panel nc-problem-panel"
@@ -742,8 +805,22 @@ export function NowCoderWorkspace({
           )}
         </section>
 
+        {!workbench.maximized && (
+          <SplitHandle
+            label="调整题目描述与工作区宽度"
+            value={split.percent}
+            resetValue={split.defaultPercent}
+            minLeftPx={240}
+            minRightPx={300}
+            onChange={split.setPercent}
+            onReset={split.reset}
+          />
+        )}
+
         <section className="code-workbench lc-workbench nc-workbench">
-          <EditorChrome
+          {workbenchView === "editor" ? (
+            <>
+              <EditorChrome
             fileLabel={editorFilename(selectedLanguage)}
             languageLabel={selectedLanguage?.name ?? "牛客"}
             fontSize={workbench.fontSize}
@@ -864,7 +941,7 @@ export function NowCoderWorkspace({
             </span>
           </div>
 
-          <RunConsole
+              <RunConsole
             id={consoleId}
             label="NOWCODER JUDGE"
             open={consoleOpen}
@@ -897,40 +974,40 @@ export function NowCoderWorkspace({
                 </p>
               </div>
             )}
-          </RunConsole>
+              </RunConsole>
+            </>
+          ) : workbenchView === "materials" ? (
+            <MaterialsDrawer
+              inline
+              problemId={problemId}
+              title={title}
+              topic={topic}
+              notes={notes}
+              video={video}
+              onSaveVideo={onSaveVideo}
+              onSaveReflection={onSaveReflection}
+              aiSolutionCount={aiSolutionNotes.length}
+              onOpenAiSolutions={() => setWorkbenchView("solutions")}
+              onClose={() => setWorkbenchView("editor")}
+            />
+          ) : (
+            <SolutionNotesModal
+              inline
+              topic={{ title }}
+              notes={aiSolutionNotes}
+              onDelete={
+                onDeleteNote
+                  ? (note) => onDeleteNote(note.topicId, note.id)
+                  : undefined
+              }
+              onUpdateNote={onUpdateNote}
+              problem={generationSource}
+              onGenerateSolution={onGenerateSolution}
+              onClose={() => setWorkbenchView("editor")}
+            />
+          )}
         </section>
       </div>
-
-      {materialsOpen && (
-        <MaterialsDrawer
-          problemId={problemId}
-          title={title}
-          topic={topic}
-          notes={notes}
-          video={video}
-          onSaveVideo={onSaveVideo}
-          onSaveReflection={onSaveReflection}
-          aiSolutionCount={aiSolutionNotes.length}
-          onOpenAiSolutions={() => {
-            setMaterialsOpen(false);
-            setSolutionsOpen(true);
-          }}
-          onClose={() => setMaterialsOpen(false)}
-        />
-      )}
-      {solutionsOpen && (
-        <SolutionNotesModal
-          topic={{ title }}
-          notes={aiSolutionNotes}
-          onDelete={
-            onDeleteNote
-              ? (note) => onDeleteNote(note.topicId, note.id)
-              : undefined
-          }
-          onUpdateNote={onUpdateNote}
-          onClose={() => setSolutionsOpen(false)}
-        />
-      )}
 
       {historyOpen && (
         <aside className="nc-history-popover" aria-label="牛客提交记录">
