@@ -30,6 +30,7 @@ import {
 import { Sidebar } from "./components/Sidebar";
 import { ShortcutModal } from "./components/ShortcutModal";
 import { StatusBar } from "./components/StatusBar";
+import { useAutoHideScrollbars } from "./lib/use-auto-hide-scrollbars";
 import { StorageNotice } from "./components/StorageNotice";
 import {
   TrainingWorkspace,
@@ -70,6 +71,10 @@ import {
 } from "./lib/leetcode-account";
 import type { NowCoderProblemTarget } from "./lib/nowcoder-client";
 import {
+  fetchDailyChallenge,
+  type LeetCodeDailyChallenge,
+} from "./lib/leetcode-client";
+import {
   beginNowCoderLogin,
   cancelNowCoderLogin,
   disconnectedNowCoderAccount,
@@ -80,6 +85,11 @@ import {
   type NowCoderAccount,
 } from "./lib/nowcoder-account";
 import { isTauriRuntime } from "./lib/runtime";
+import {
+  generateAiSolution,
+  type SolutionGenerationContext,
+  type SolutionGenerationOptions,
+} from "./lib/solution-generator";
 import {
   booleanCodec,
   createJsonCodec,
@@ -109,7 +119,10 @@ import {
   normalizeProblemId,
   nowcoderProblemId,
 } from "./lib/problem-identity";
-import { invalidateSessionQueries } from "./lib/query-cache";
+import {
+  invalidateSessionQueries,
+  useSessionQuery,
+} from "./lib/query-cache";
 import type { CommandAction } from "./lib/command-search";
 import type {
   AppView,
@@ -225,6 +238,7 @@ function AppContent() {
     tabState.tabs[0];
   const location = activeTab.location;
   const locationRef = useRef(location);
+  useAutoHideScrollbars();
   locationRef.current = location;
   const [sidebarCollapsed, setSidebarCollapsed] = usePersistentValue(
     "learning",
@@ -255,6 +269,25 @@ function AppContent() {
       });
     },
     [],
+  );
+  const generateSolution = useCallback(
+    async (
+      context: SolutionGenerationContext,
+      options?: SolutionGenerationOptions,
+    ) => {
+      const generated = await generateAiSolution(context, options);
+      const note = archiveSolutionNote({
+        topicId: context.topicId,
+        kind: "ai",
+        title: generated.title,
+        content: generated.content,
+        diagrams: generated.diagrams,
+        assets: generated.assets,
+        sessionId: generated.sessionId,
+      });
+      return { ...generated, note };
+    },
+    [archiveSolutionNote],
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsCategory, setSettingsCategory] =
@@ -319,6 +352,12 @@ function AppContent() {
   }, [nowCoderScope]);
 
   const leetcodeSync = useLeetCodeSync(leetcodeAccount);
+  const dailyQuery = useSessionQuery<LeetCodeDailyChallenge | null>(
+    `leetcode:${leetcodeScope}:daily`,
+    () => fetchDailyChallenge(),
+    { staleTimeMs: 10 * 60_000 },
+  );
+  const daily = dailyQuery.data ?? null;
   const loginPollRef = useRef<number | null>(null);
   const loginRunRef = useRef(0);
   const nowCoderLoginPollRef = useRef<number | null>(null);
@@ -334,8 +373,8 @@ function AppContent() {
     [snapshot],
   );
   const plan = useMemo(
-    () => getTodayPlan(snapshot, topics),
-    [snapshot],
+    () => getTodayPlan(snapshot, topics, Date.now(), daily),
+    [snapshot, daily],
   );
   const dueTopics = useMemo(
     () => getDueTopics(snapshot, topics),
@@ -566,10 +605,6 @@ function AppContent() {
     });
   }
 
-  function closeLeetCodeWorkspace() {
-    openProblems("leetcode");
-  }
-
   function openNowCoderProblem(target: NowCoderProblemTarget) {
     const current = locationRef.current;
     const problemId = nowcoderProblemId(target.uuid);
@@ -589,10 +624,6 @@ function AppContent() {
         key: current.workspace.key + 1,
       },
     });
-  }
-
-  function closeNowCoderWorkspace() {
-    openProblems("nowcoder");
   }
 
   function startMock(topicId: string, durationMinutes: number) {
@@ -1340,6 +1371,8 @@ function AppContent() {
             plan={plan}
             dueTopics={dueTopics}
             solvedCount={localSolvedCount}
+            daily={daily}
+            onOpenDailyProblem={openLeetCodeProblem}
             onStartTopic={startTopic}
             onOpenPatterns={openPatterns}
             onOpenGoal={() => openSettings("learning")}
@@ -1359,6 +1392,7 @@ function AppContent() {
                 onOpenSettings={() => openSettings("accounts")}
                 onDeleteArchivedNote={deleteArchivedNote}
                 onUpdateArchivedNote={updateArchivedNote}
+                onGenerateSolution={generateSolution}
               />
             }
             nowcoder={
@@ -1375,6 +1409,7 @@ function AppContent() {
                 onLogout={() => void handleLogoutNowCoder()}
                 onDeleteArchivedNote={deleteArchivedNote}
                 onUpdateArchivedNote={updateArchivedNote}
+                onGenerateSolution={generateSolution}
               />
             }
           />
@@ -1410,6 +1445,7 @@ function AppContent() {
                 onOpenSettings={() => openSettings("accounts")}
                 onDeleteArchivedNote={deleteArchivedNote}
                 onUpdateArchivedNote={updateArchivedNote}
+                onGenerateSolution={generateSolution}
               />
             );
           }
@@ -1426,7 +1462,6 @@ function AppContent() {
                     : "none"
               }
               active={active}
-              onBack={closeLeetCodeWorkspace}
               onSubmission={recordSubmission}
               onRefreshSync={leetcodeSync.refresh}
               notes={tabNotes}
@@ -1440,6 +1475,7 @@ function AppContent() {
               onSaveReflection={saveReflectionNote}
               onDeleteNote={deleteArchivedNote}
               onUpdateNote={updateArchivedNote}
+              onGenerateSolution={generateSolution}
               onSwitchToLocal={() =>
                 switchToGuided(tabWorkspace.problemId)
               }
@@ -1462,6 +1498,7 @@ function AppContent() {
                 onLogout={() => void handleLogoutNowCoder()}
                 onDeleteArchivedNote={deleteArchivedNote}
                 onUpdateArchivedNote={updateArchivedNote}
+                onGenerateSolution={generateSolution}
               />
             );
           }
@@ -1471,7 +1508,6 @@ function AppContent() {
               target={tabNowCoderTarget}
               account={nowCoderAccount}
               active={active}
-              onBack={closeNowCoderWorkspace}
               onSubmission={recordSubmission}
               notes={tabNotes}
               topic={workspaceLocalTopic}
@@ -1484,6 +1520,7 @@ function AppContent() {
               onSaveReflection={saveReflectionNote}
               onDeleteNote={deleteArchivedNote}
               onUpdateNote={updateArchivedNote}
+              onGenerateSolution={generateSolution}
             />
           );
         }
@@ -1525,6 +1562,7 @@ function AppContent() {
             }
             onDeleteArchivedNote={deleteArchivedNote}
             onUpdateArchivedNote={updateArchivedNote}
+            onGenerateSolution={generateSolution}
           />
         );
       }
@@ -1559,6 +1597,7 @@ function AppContent() {
             onOpenPatterns={openPatterns}
             onDeleteArchivedNote={deleteArchivedNote}
             onUpdateArchivedNote={updateArchivedNote}
+            onGenerateSolution={generateSolution}
           />
         ) : (
           <MockSetup
@@ -1579,6 +1618,7 @@ function AppContent() {
             }
             onUpdateArchivedNote={updateArchivedNote}
             onDeleteArchivedNote={deleteArchivedNote}
+            onGenerateSolution={generateSolution}
           />
         );
       case "agent":
@@ -1655,7 +1695,6 @@ function AppContent() {
             <StatusBar
               readiness={readiness.score}
               focusMinutes={Math.round(snapshot.totalFocusSeconds / 60)}
-              runtimeLabel={isTauriRuntime() ? "桌面端" : "浏览器预览"}
               onOpenShortcuts={() => setShortcutsOpen(true)}
             />
           </div>

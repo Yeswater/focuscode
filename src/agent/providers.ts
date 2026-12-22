@@ -7,6 +7,8 @@ export const DEEPSEEK_DEFAULT_MODEL = DEEPSEEK_FLASH_MODEL;
 export const DEEPSEEK_CONSOLE_URL = "https://platform.deepseek.com/api_keys";
 export const CUSTOM_PROVIDER_DEFAULT_BASE_URL = "https://api.openai.com/v1";
 export const MAX_AGENT_MODELS = 200;
+export const DEFAULT_AGENT_MAX_OUTPUT_TOKENS = 8_192;
+export const MAX_AGENT_OUTPUT_TOKENS = 393_216;
 
 export type AgentModelSource = "official" | "discovered" | "manual";
 
@@ -266,6 +268,19 @@ export function buildAgentModelCatalog(
     catalog.unshift(manualModel(current));
   }
   return catalog;
+}
+
+export function clampAgentMaxOutputTokens(value: number | undefined) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
+    return DEFAULT_AGENT_MAX_OUTPUT_TOKENS;
+  }
+  return Math.max(64, Math.min(MAX_AGENT_OUTPUT_TOKENS, Math.floor(value)));
+}
+
+export function resolveAgentMaxOutputTokens(
+  model: Pick<AgentModelOption, "maxOutputTokens"> | null | undefined,
+) {
+  return clampAgentMaxOutputTokens(model?.maxOutputTokens);
 }
 
 export function formatTokenCount(value: number | undefined): string | null {

@@ -1,4 +1,5 @@
 import { runAgentModelRequest } from "./gateway";
+import { clampAgentMaxOutputTokens } from "./providers";
 import { saveAgentSession } from "./store";
 import type { AgentSurface } from "./surface";
 import type { AgentProblemSnapshot } from "./surface";
@@ -43,6 +44,9 @@ type RunAgentTurnInput = {
   callbacks?: AgentTurnCallbacks;
   gateway?: AgentModelGateway;
   persist?: (session: AgentSession) => Promise<AgentSession>;
+  disabledTools?: readonly string[];
+  maxSteps?: number;
+  maxOutputTokens?: number;
 };
 
 function randomId(prefix: string) {
@@ -231,9 +235,17 @@ export async function runAgentTurn(input: RunAgentTurnInput) {
   });
   await save();
 
-  const definitions: AgentToolDefinition[] = agentToolDefinitions(context);
+  const disabledTools = new Set(input.disabledTools ?? []);
+  const definitions: AgentToolDefinition[] = agentToolDefinitions(
+    context,
+  ).filter((definition) => !disabledTools.has(definition.name));
+  const availableToolNames = new Set(
+    definitions.map((definition) => definition.name),
+  );
+  const maxSteps = input.maxSteps ?? MAX_MODEL_STEPS;
   const executedToolCalls = new Map<string, string>();
-  for (let step = 0; step < MAX_MODEL_STEPS; step += 1) {
+  const maxOutputTokens = clampAgentMaxOutputTokens(input.maxOutputTokens);
+  for (let step = 0; step < maxSteps; step += 1) {
     if (input.signal.aborted) {
       return finishTurn(randomId("turn"), "cancelled", "用户已取消");
     }
@@ -242,7 +254,7 @@ export async function runAgentTurn(input: RunAgentTurnInput) {
       requestId: randomId("model"),
       messages: buildAgentModelMessages(session, surface, context),
       tools: definitions,
-      maxOutputTokens: 8192,
+      maxOutputTokens,
     };
     let result: AgentModelResult;
     try {
@@ -314,6 +326,19 @@ export async function runAgentTurn(input: RunAgentTurnInput) {
       if (input.signal.aborted) {
         return finishTurn(randomId("turn"), "cancelled", "用户已取消");
       }
+      if (!availableToolNames.has(call.name)) {
+        appendEvent(session, {
+          type: "tool",
+          id: randomId("tool"),
+          at: Date.now(),
+          callId: call.id,
+          name: call.name,
+          content: `工具 ${call.name} 在当前任务中不可用，请直接基于已有信息完成回答。`,
+          isError: true,
+        });
+        await save();
+        continue;
+      }
       const signature = `${call.name}:${call.arguments.trim()}`;
       if (executedToolCalls.has(signature)) {
         appendEvent(session, {
@@ -384,7 +409,7 @@ export async function runAgentTurn(input: RunAgentTurnInput) {
   return finishTurn(
     randomId("turn"),
     "failed",
-    `已达到本轮工具调用上限（${MAX_MODEL_STEPS} 步），请缩小问题范围后重试。`,
+    `已达到本轮工具调用上限（${maxSteps} 步），请缩小问题范围后重试。`,
   );
 }
 

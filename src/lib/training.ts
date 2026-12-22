@@ -8,8 +8,10 @@ import type {
 } from "../types";
 import {
   canonicalProblemIdForTopic,
+  leetcodeProblemId,
   normalizeProblemId,
 } from "./problem-identity";
+import type { LeetCodeDailyChallenge } from "./leetcode-client";
 
 export const MINUTE_MS = 60 * 1000;
 export const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -287,10 +289,28 @@ export type PlanTask = {
   minutes: number;
   done: boolean;
   actionLabel: string;
-  targetView: "practice" | "patterns";
+  targetView: "practice" | "patterns" | "daily";
   topicId?: string;
   sessionKind?: "focused" | "review";
   startStep?: "understand" | "explain" | "code";
+};
+
+const dailyMinutesByDifficulty: Record<
+  LeetCodeDailyChallenge["difficulty"],
+  number
+> = {
+  Easy: 15,
+  Medium: 25,
+  Hard: 35,
+};
+
+const dailyDifficultyLabels: Record<
+  LeetCodeDailyChallenge["difficulty"],
+  string
+> = {
+  Easy: "简单",
+  Medium: "中等",
+  Hard: "困难",
 };
 
 export function getTodaySessions(snapshot: AppSnapshot, now = Date.now()) {
@@ -303,6 +323,7 @@ export function getTodayPlan(
   snapshot: AppSnapshot,
   topicList: Topic[],
   now = Date.now(),
+  daily?: LeetCodeDailyChallenge | null,
 ): PlanTask[] {
   const due = getDueTopics(snapshot, topicList, now);
   const recommendation = getRecommendation(snapshot, topicList, now);
@@ -320,6 +341,12 @@ export function getTodayPlan(
   const explainedToday = todaySessions.some(
     (session) => session.rating === "good" || session.rating === "easy",
   );
+  const dailyId = daily ? leetcodeProblemId(daily.slug) : null;
+  const dailySolved = daily?.status === "solved";
+  const dailyReviewed = Boolean(
+    dailyId && (snapshot.notes[dailyId]?.length ?? 0) > 0,
+  );
+  const dailyTags = daily?.tags.slice(0, 3).join(" · ");
 
   return [
     {
@@ -337,32 +364,60 @@ export function getTodayPlan(
       sessionKind: due.length ? "review" : undefined,
       startStep: "understand",
     },
-    {
-      key: "solve",
-      index: 2,
-      title: `限时手撕「${recommendation.topic.title}」`,
-      description: `${recommendation.topic.pattern} · ${recommendation.topic.timeLimitMinutes} 分钟。先独立写，再运行边界用例。`,
-      minutes: recommendation.estimateMinutes,
-      done: solvedToday,
-      actionLabel: "进入手撕",
-      targetView: "practice",
-      topicId: recommendation.topic.id,
-      sessionKind: recommendation.kind,
-      startStep: "understand",
-    },
-    {
-      key: "explain",
-      index: 3,
-      title: `用面试官听懂的话讲清「${explainTopic.title}」`,
-      description: "按“暴力解 → 优化关键 → 复杂度”说 60 秒，然后自评。",
-      minutes: 8,
-      done: explainedToday,
-      actionLabel: "开始口述",
-      targetView: "practice",
-      topicId: explainTopic.id,
-      sessionKind: "review",
-      startStep: "explain",
-    },
+    ...(daily
+      ? [
+          {
+            key: "solve" as const,
+            index: 2,
+            title: `拿下 LeetCode 每日一题「${daily.title}」`,
+            description: `${dailyDifficultyLabels[daily.difficulty]}${dailyTags ? ` · ${dailyTags}` : ""}。先独立完成，再运行样例检查边界。`,
+            minutes: dailyMinutesByDifficulty[daily.difficulty],
+            done: dailySolved,
+            actionLabel: dailySolved ? "再次练习" : "开始每日一题",
+            targetView: "daily" as const,
+            startStep: "understand" as const,
+          },
+          {
+            key: "explain" as const,
+            index: 3,
+            title: `复盘每日一题「${daily.title}」`,
+            description:
+              "生成或整理一份题解，按“思路 → 复杂度 → 易错点”讲清 60 秒。",
+            minutes: 8,
+            done: dailyReviewed,
+            actionLabel: dailyReviewed ? "继续完善" : "整理题解",
+            targetView: "daily" as const,
+            startStep: "explain" as const,
+          },
+        ]
+      : [
+          {
+            key: "solve" as const,
+            index: 2,
+            title: `限时手撕「${recommendation.topic.title}」`,
+            description: `${recommendation.topic.pattern} · ${recommendation.topic.timeLimitMinutes} 分钟。先独立写，再运行边界用例。`,
+            minutes: recommendation.estimateMinutes,
+            done: solvedToday,
+            actionLabel: "进入手撕",
+            targetView: "practice" as const,
+            topicId: recommendation.topic.id,
+            sessionKind: recommendation.kind,
+            startStep: "understand" as const,
+          },
+          {
+            key: "explain" as const,
+            index: 3,
+            title: `用面试官听懂的话讲清「${explainTopic.title}」`,
+            description: "按“暴力解 → 优化关键 → 复杂度”说 60 秒，然后自评。",
+            minutes: 8,
+            done: explainedToday,
+            actionLabel: "开始口述",
+            targetView: "practice" as const,
+            topicId: explainTopic.id,
+            sessionKind: "review" as const,
+            startStep: "explain" as const,
+          },
+        ]),
   ];
 }
 

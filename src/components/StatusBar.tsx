@@ -1,29 +1,24 @@
 import { Icon } from "./Icon";
+import { WORKSPACE_STATUSBAR_SLOT_ID } from "./WorkspaceStatusBar";
 
 type StatusBarProps = {
   readiness: number;
   focusMinutes: number;
-  runtimeLabel: string;
   onOpenShortcuts: () => void;
 };
 
 export function StatusBar({
   readiness,
   focusMinutes,
-  runtimeLabel,
   onOpenShortcuts,
 }: StatusBarProps) {
   return (
     <footer className="app-statusbar" aria-label="应用状态栏">
-      <div className="statusbar-group">
-        <span className="statusbar-item">
-          <i className="statusbar-dot" aria-hidden="true" />
-          本地数据
-        </span>
-        <span className="statusbar-item">Java 21 本地判题</span>
-        <span className="statusbar-item">{runtimeLabel}</span>
-      </div>
-      <div className="statusbar-group">
+      <div
+        id={WORKSPACE_STATUSBAR_SLOT_ID}
+        className="statusbar-workspace-slot"
+      />
+      <div className="statusbar-group statusbar-summary">
         <span className="statusbar-item">今日专注 {focusMinutes} 分钟</span>
         <span className="statusbar-item">面试就绪度 {readiness}</span>
         <button

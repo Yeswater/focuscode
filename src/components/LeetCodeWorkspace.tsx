@@ -1,4 +1,10 @@
-import { useEffect, useId, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  type CSSProperties,
+} from "react";
 import {
   addProblemToDefaultFavorite,
   fetchDefaultFavoriteSlug,
@@ -23,7 +29,14 @@ import { pollSubmission } from "../lib/platform";
 import { sanitizeProblemHtml } from "../lib/problem-html";
 import { leetcodeProblemId } from "../lib/problem-identity";
 import { problemDraftStorageKey, readLegacyDraft } from "../lib/problem-drafts";
+import {
+  solutionGenerationContextFromLeetCode,
+  solutionGenerationContextFromTopic,
+  type SolutionGenerationHandler,
+  type SolutionGenerationSource,
+} from "../lib/solution-generator";
 import { isAiSolutionNote } from "../lib/solution-notes";
+import { useResizableSplit } from "../lib/use-resizable-split";
 import { useCodeWorkbench } from "../lib/use-code-workbench";
 import type {
   ArchivedSolutionNote,
@@ -37,13 +50,14 @@ import { Icon } from "./Icon";
 import { JavaEditor } from "./JavaEditor";
 import { MaterialsDrawer } from "./MaterialsDrawer";
 import { SolutionNotesModal } from "./SolutionNotesModal";
+import { SplitHandle } from "./SplitHandle";
+import { WorkspaceStatusBar } from "./WorkspaceStatusBar";
 
 type LeetCodeWorkspaceProps = {
   target: LeetCodeTarget;
   leetcodeAccount: LeetCodeAccount;
   leetcodeStatus?: "solved" | "attempted" | "none";
   active?: boolean;
-  onBack: () => void;
   onSubmission: (input: Omit<Submission, "id" | "createdAt">) => void;
   onRefreshSync: () => void | Promise<void>;
   notes: ArchivedSolutionNote[];
@@ -53,6 +67,7 @@ type LeetCodeWorkspaceProps = {
   onSaveReflection: (problemId: string, content: string) => void;
   onDeleteNote?: (problemId: string, noteId: string) => void;
   onUpdateNote?: (note: ArchivedSolutionNote) => void;
+  onGenerateSolution?: SolutionGenerationHandler;
   onSwitchToLocal?: () => void;
 };
 
@@ -67,7 +82,6 @@ export function LeetCodeWorkspace({
   leetcodeAccount,
   leetcodeStatus = "none",
   active = true,
-  onBack,
   onSubmission,
   onRefreshSync,
   notes,
@@ -77,6 +91,7 @@ export function LeetCodeWorkspace({
   onSaveReflection,
   onDeleteNote,
   onUpdateNote,
+  onGenerateSolution,
   onSwitchToLocal,
 }: LeetCodeWorkspaceProps) {
   const editorId = useId();
@@ -121,8 +136,9 @@ export function LeetCodeWorkspace({
   const [favorite, setFavorite] = useState(Boolean(target.isFavorite));
   const [favoriteBusy, setFavoriteBusy] = useState(false);
   const [favoriteMessage, setFavoriteMessage] = useState<string | null>(null);
-  const [materialsOpen, setMaterialsOpen] = useState(false);
-  const [solutionsOpen, setSolutionsOpen] = useState(false);
+  const [workbenchView, setWorkbenchView] = useState<
+    "editor" | "materials" | "solutions"
+  >("editor");
   const aiSolutionNotes = notes.filter(isAiSolutionNote);
   const workbench = useCodeWorkbench({
     active,
@@ -130,6 +146,10 @@ export function LeetCodeWorkspace({
     editorId,
     inputIds: [testInputId],
     onToggleConsole: () => setConsoleOpen((current) => !current),
+  });
+  const split = useResizableSplit({
+    storageKey: "focuscode.workspace.problemSplit",
+    initialPercent: 45,
   });
 
   useEffect(() => {
@@ -247,122 +267,172 @@ export function LeetCodeWorkspace({
   const title = detail?.title || target.title || target.slug;
   const questionNumber = detail?.questionFrontendId || target.questionNumber;
   const isJava = detail?.langSlug === "java";
+  const generationSource = useMemo<SolutionGenerationSource>(() => {
+    if (localTopic) {
+      return solutionGenerationContextFromTopic(localTopic, code);
+    }
+    if (detail && detail.prompt.trim() && detail.contentHtml.trim()) {
+      return solutionGenerationContextFromLeetCode({
+        slug: target.slug,
+        title: detail.title || title,
+        prompt: detail.prompt,
+        hints: detail.hints,
+        starterCode: detail.starterCode,
+        difficulty: detail.difficulty,
+        tags: detail.tags,
+        code,
+      });
+    }
+    return async () => {
+      const fetched = await fetchProblemDetail(target.slug);
+      if (!fetched.contentHtml.trim()) {
+        throw new Error(
+          "未能读取 LeetCode 题目内容，请打开原题后再生成题解。",
+        );
+      }
+      return solutionGenerationContextFromLeetCode({
+        slug: target.slug,
+        title: fetched.title || title,
+        prompt: fetched.prompt,
+        hints: fetched.hints,
+        starterCode: fetched.starterCode,
+        difficulty: fetched.difficulty,
+        tags: fetched.tags,
+        code,
+      });
+    };
+  }, [code, detail, localTopic, target.slug, title]);
 
   return (
     <main className="workspace-page lc-workspace-page">
-      <header className="practice-header lc-problem-header">
-        <div className="practice-heading">
-          <button className="back-button" type="button" onClick={onBack}>
-            <Icon name="arrow" size={16} />
-            {target.source === "hot200" ? "返回 Hot 200" : "返回题库"}
-          </button>
-          <div className="practice-title">
-            <div className="practice-title-meta">
-              {questionNumber && (
-                <span className="lc-problem-number">#{questionNumber}</span>
+      {active && (
+        <WorkspaceStatusBar>
+          <div className="workspace-bottombar">
+            <div className="workspace-bottombar-info">
+              <div className="workspace-bottombar-meta practice-title-meta">
+                {questionNumber && (
+                  <span className="lc-problem-number">#{questionNumber}</span>
+                )}
+                <span className={`difficulty-badge ${difficulty.toLowerCase()}`}>
+                  {difficulty}
+                </span>
+                {(detail?.title ? false : Boolean(target.paidOnly)) && (
+                  <span className="paid-only">LeetCode 会员题</span>
+                )}
+                {leetcodeAccount.connected && leetcodeStatus === "solved" && (
+                  <span className="lc-status-chip is-solved">LeetCode 已通过</span>
+                )}
+                {leetcodeAccount.connected &&
+                  leetcodeStatus === "attempted" && (
+                    <span className="lc-status-chip is-attempted">
+                      LeetCode 尝试过
+                    </span>
+                  )}
+                {favoriteMessage && (
+                  <span className="lc-favorite-message">{favoriteMessage}</span>
+                )}
+              </div>
+              <strong className="workspace-bottombar-title">{title}</strong>
+            </div>
+            <div className="workspace-bottombar-actions">
+              {localTopic && onSwitchToLocal && (
+                <button
+                  type="button"
+                  className="button secondary-button"
+                  onClick={onSwitchToLocal}
+                  title="在同一道题上切到本地精练模式"
+                >
+                  <Icon name="practice" size={14} />
+                  本地精练
+                </button>
               )}
-              <span className={`difficulty-badge ${difficulty.toLowerCase()}`}>
-                {difficulty}
-              </span>
-              {(detail?.title ? false : Boolean(target.paidOnly)) && (
-                <span className="paid-only">LeetCode 会员题</span>
-              )}
-              {leetcodeAccount.connected && leetcodeStatus === "solved" && (
-                <span className="lc-status-chip is-solved">LeetCode 已通过</span>
-              )}
-              {leetcodeAccount.connected && leetcodeStatus === "attempted" && (
-                <span className="lc-status-chip is-attempted">LeetCode 尝试过</span>
-              )}
-              {favoriteMessage && (
-                <span className="lc-favorite-message">{favoriteMessage}</span>
+              <button
+                type="button"
+                className={`button secondary-button ${
+                  workbenchView === "materials" ? "is-active" : ""
+                }`}
+                onClick={() =>
+                  setWorkbenchView((current) =>
+                    current === "materials" ? "editor" : "materials",
+                  )
+                }
+                aria-pressed={workbenchView === "materials"}
+                title="查看题目资料与笔记"
+              >
+                <Icon name="note" size={14} />
+                资料 · 笔记
+              </button>
+              <button
+                type="button"
+                className={`button secondary-button solution-entry-button ${
+                  workbenchView === "solutions" ? "is-active" : ""
+                }`}
+                onClick={() =>
+                  setWorkbenchView((current) =>
+                    current === "solutions" ? "editor" : "solutions",
+                  )
+                }
+                aria-pressed={workbenchView === "solutions"}
+                title="查看 AI 题解（Markdown + PNG 图示）"
+              >
+                <Icon name="spark" size={14} />
+                AI 题解
+                {aiSolutionNotes.length > 0 && (
+                  <span className="solution-notes-count">
+                    {aiSolutionNotes.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                className={`button secondary-button lc-fav-button ${
+                  favorite ? "is-active" : ""
+                }`}
+                disabled={favoriteBusy}
+                onClick={() => void toggleFavorite()}
+                title={
+                  leetcodeAccount.connected
+                    ? favorite
+                      ? "从 LeetCode 默认收藏夹移除"
+                      : "收藏到 LeetCode 默认收藏夹"
+                    : "登录 LeetCode 后可收藏"
+                }
+              >
+                <Icon name={favorite ? "check" : "spark"} size={14} />
+                {favoriteBusy ? "处理中..." : favorite ? "已收藏" : "收藏"}
+              </button>
+              {detail && (
+                <>
+                  <a
+                    className="button secondary-button"
+                    href={`${detail.externalUrl}solutions/`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    社区题解
+                    <Icon name="external" size={13} />
+                  </a>
+                  <a
+                    className="button secondary-button open-source-button"
+                    href={detail.externalUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    原题
+                    <Icon name="external" size={13} />
+                  </a>
+                </>
               )}
             </div>
-            <h1>{title}</h1>
           </div>
-        </div>
-
-        <div className="practice-tools">
-          {localTopic && onSwitchToLocal && (
-            <button
-              type="button"
-              className="button secondary-button"
-              onClick={onSwitchToLocal}
-              title="在同一道题上切到本地精练模式"
-            >
-              <Icon name="practice" size={15} />
-              本地精练
-            </button>
-          )}
-          <button
-            type="button"
-            className="button secondary-button"
-            onClick={() => setMaterialsOpen(true)}
-            title="查看题目资料与笔记"
-          >
-            <Icon name="note" size={15} />
-            资料 · 笔记
-          </button>
-          <button
-            type="button"
-            className="button secondary-button solution-entry-button"
-            onClick={() => setSolutionsOpen(true)}
-            title="查看 AI 题解（Markdown + PNG 图示）"
-          >
-            <Icon name="spark" size={15} />
-            AI 题解
-            {aiSolutionNotes.length > 0 && (
-              <span className="solution-notes-count">
-                {aiSolutionNotes.length}
-              </span>
-            )}
-          </button>
-          <button
-            type="button"
-            className={`button secondary-button lc-fav-button ${
-              favorite ? "is-active" : ""
-            }`}
-            disabled={favoriteBusy}
-            onClick={() => void toggleFavorite()}
-            title={
-              leetcodeAccount.connected
-                ? favorite
-                  ? "从 LeetCode 默认收藏夹移除"
-                  : "收藏到 LeetCode 默认收藏夹"
-                : "登录 LeetCode 后可收藏"
-            }
-          >
-            <Icon name={favorite ? "check" : "spark"} size={15} />
-            {favoriteBusy ? "处理中..." : favorite ? "已收藏" : "收藏"}
-          </button>
-          {detail && (
-            <>
-              <a
-                className="button secondary-button"
-                href={`${detail.externalUrl}solutions/`}
-                target="_blank"
-                rel="noreferrer"
-              >
-                社区题解
-                <Icon name="external" size={14} />
-              </a>
-              <a
-                className="button secondary-button open-source-button"
-                href={detail.externalUrl}
-                target="_blank"
-                rel="noreferrer"
-              >
-                原题
-                <Icon name="external" size={15} />
-              </a>
-            </>
-          )}
-        </div>
-      </header>
+        </WorkspaceStatusBar>
+      )}
 
       <div
-        className={`lc-problem-layout ${
+        className={`lc-problem-layout is-splittable ${
           workbench.maximized ? "is-editor-maximized" : ""
         }`}
+        style={{ "--split-left": `${split.percent}%` } as CSSProperties}
       >
         <section className="lc-problem-panel" aria-label="题目描述">
           {loading && (
@@ -435,8 +505,22 @@ export function LeetCodeWorkspace({
           )}
         </section>
 
+        {!workbench.maximized && (
+          <SplitHandle
+            label="调整题目描述与工作区宽度"
+            value={split.percent}
+            resetValue={split.defaultPercent}
+            minLeftPx={240}
+            minRightPx={300}
+            onChange={split.setPercent}
+            onReset={split.reset}
+          />
+        )}
+
         <section className="code-workbench lc-workbench">
-          <EditorChrome
+          {workbenchView === "editor" ? (
+            <>
+              <EditorChrome
             fileLabel={
               isJava
                 ? "Solution.java"
@@ -538,7 +622,7 @@ export function LeetCodeWorkspace({
             </span>
           </div>
 
-          <RunConsole
+              <RunConsole
             id={consoleId}
             label="LEETCODE JUDGE"
             open={consoleOpen}
@@ -571,39 +655,40 @@ export function LeetCodeWorkspace({
                 </p>
               </div>
             )}
-          </RunConsole>
+              </RunConsole>
+            </>
+          ) : workbenchView === "materials" ? (
+            <MaterialsDrawer
+              inline
+              problemId={problemId}
+              title={title}
+              topic={localTopic}
+              notes={notes}
+              video={video}
+              onSaveVideo={onSaveVideo}
+              onSaveReflection={onSaveReflection}
+              aiSolutionCount={aiSolutionNotes.length}
+              onOpenAiSolutions={() => setWorkbenchView("solutions")}
+              onClose={() => setWorkbenchView("editor")}
+            />
+          ) : (
+            <SolutionNotesModal
+              inline
+              topic={{ title }}
+              notes={aiSolutionNotes}
+              onDelete={
+                onDeleteNote
+                  ? (note) => onDeleteNote(note.topicId, note.id)
+                  : undefined
+              }
+              onUpdateNote={onUpdateNote}
+              problem={generationSource}
+              onGenerateSolution={onGenerateSolution}
+              onClose={() => setWorkbenchView("editor")}
+            />
+          )}
         </section>
       </div>
-      {materialsOpen && (
-        <MaterialsDrawer
-          problemId={problemId}
-          title={title}
-          topic={localTopic}
-          notes={notes}
-          video={video}
-          onSaveVideo={onSaveVideo}
-          onSaveReflection={onSaveReflection}
-          aiSolutionCount={aiSolutionNotes.length}
-          onOpenAiSolutions={() => {
-            setMaterialsOpen(false);
-            setSolutionsOpen(true);
-          }}
-          onClose={() => setMaterialsOpen(false)}
-        />
-      )}
-      {solutionsOpen && (
-        <SolutionNotesModal
-          topic={{ title }}
-          notes={aiSolutionNotes}
-          onDelete={
-            onDeleteNote
-              ? (note) => onDeleteNote(note.topicId, note.id)
-              : undefined
-          }
-          onUpdateNote={onUpdateNote}
-          onClose={() => setSolutionsOpen(false)}
-        />
-      )}
     </main>
   );
 }

@@ -7,9 +7,11 @@ import {
   DEEPSEEK_PRO_MODEL,
   agentModelSummary,
   buildAgentModelCatalog,
+  clampAgentMaxOutputTokens,
   formatTokenCount,
   normalizeDeepSeekModel,
   parseProviderModelsPayload,
+  resolveAgentMaxOutputTokens,
 } from "./providers";
 
 test("DeepSeek presets match official context, output and image capabilities", () => {
@@ -129,4 +131,18 @@ test("model catalog falls back to official presets and keeps the selected model"
     agentModelSummary(DEEPSEEK_MODELS[0]),
     /1M 上下文 · 图片识别 · 思考模式 · 工具调用/,
   );
+});
+
+test("model max output tokens drive the agent budget instead of a low fixed cap", () => {
+  assert.equal(
+    resolveAgentMaxOutputTokens(DEEPSEEK_MODELS[0]),
+    DEEPSEEK_MODELS[0].maxOutputTokens,
+  );
+  assert.equal(
+    resolveAgentMaxOutputTokens({ maxOutputTokens: 32_768 }),
+    32_768,
+  );
+  assert.equal(resolveAgentMaxOutputTokens(null), 8_192);
+  assert.equal(clampAgentMaxOutputTokens(10), 64);
+  assert.equal(clampAgentMaxOutputTokens(9_999_999), 393_216);
 });

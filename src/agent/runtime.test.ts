@@ -498,6 +498,26 @@ test("runtime marks truncated output as failed and keeps partial answer", async 
   }
 });
 
+test("runtime forwards the selected model output budget", async () => {
+  let observedMaxTokens: number | undefined;
+  const session = await runAgentTurn({
+    session: createSession(),
+    userText: "画三张图",
+    surface: createSurface(),
+    signal: new AbortController().signal,
+    gateway: async (request) => {
+      observedMaxTokens = request.maxOutputTokens;
+      return result("完成。");
+    },
+    persist: async (value) => value,
+    maxOutputTokens: 393_216,
+  });
+  assert.equal(observedMaxTokens, 393_216);
+  const last = session.events.at(-1);
+  assert.equal(last?.type, "turn");
+  if (last?.type === "turn") assert.equal(last.status, "completed");
+});
+
 test("runtime avoids executing the same tool call twice in one turn", async () => {
   let step = 0;
   const gateway: AgentModelGateway = async () => {
@@ -551,4 +571,47 @@ test("clarify section explains when there are no questions", async () => {
   });
   assert.equal(execution.isError, false);
   assert.match(execution.content, /没有需要澄清的问题/);
+});
+
+test("runtime hides disabled tools and rejects calls to them", async () => {
+  let step = 0;
+  const gateway: AgentModelGateway = async (request) => {
+    step += 1;
+    assert.equal(
+      request.tools.some((tool) => tool.name === "ask_user"),
+      false,
+    );
+    if (step === 1) {
+      return {
+        content: "",
+        finishReason: "tool_calls",
+        toolCalls: [
+          {
+            id: "call_ask",
+            name: "ask_user",
+            arguments: JSON.stringify({ question: "继续吗？" }),
+          },
+        ],
+      };
+    }
+    return result("直接给出完整题解。");
+  };
+  const session = await runAgentTurn({
+    session: createSession(),
+    userText: "生成题解",
+    surface: createSurface(),
+    signal: new AbortController().signal,
+    gateway,
+    persist: async (value) => value,
+    disabledTools: ["ask_user"],
+  });
+  const tool = session.events.find((event) => event.type === "tool");
+  assert.ok(tool);
+  if (tool?.type === "tool") {
+    assert.equal(tool.isError, true);
+    assert.match(tool.content, /不可用/);
+  }
+  const last = session.events.at(-1);
+  assert.equal(last?.type, "turn");
+  if (last?.type === "turn") assert.equal(last.status, "completed");
 });

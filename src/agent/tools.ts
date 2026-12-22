@@ -390,7 +390,7 @@ export async function executeAgentTool(input: {
         return {
           content: `图示《${title}》已生成并展示在对话中（${summarizeDrawioXml(
             xml,
-          )}），用户可在本地 draw.io 中查看、放大、编辑或下载 .drawio。需要修改时，基于下面的完整 XML 重新调用 draw_diagram 输出新版：\n${clipAgentText(
+          )}），用户可在本地 draw.io 中预览、放大或下载 .drawio；保存为 AI 题解后还可编辑。需要修改时，基于下面的完整 XML 重新调用 draw_diagram 输出新版：\n${clipAgentText(
             xml,
             12000,
           )}`,
